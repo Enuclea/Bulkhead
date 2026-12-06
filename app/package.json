@@ -1,0 +1,47 @@
+{
+  "name": "bulkhead",
+  "productName": "Bulkhead",
+  "private": true,
+  "version": "0.1.0",
+  "description": "A browser for people who work inside many organizations in one sitting",
+  "author": "Enuclea",
+  "license": "SEE LICENSE IN LICENSE",
+  "type": "module",
+  "main": "dist/main.cjs",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:test": "node scripts/build.mjs --e2e",
+    "lab": "node scripts/build.mjs --lab && open dist-lab/index.html",
+    "typecheck": "tsc --noEmit",
+    "start": "node scripts/build.mjs && electron .",
+    "test": "node --test \"test/unit/*.test.*\"",
+    "e2e": "node scripts/build.mjs --e2e && node test/e2e/run.mjs",
+    "check": "npm run typecheck && npm test && npm run e2e",
+    "dist": "bash scripts/mac-build.sh",
+    "footprint": "node scripts/footprint.mjs"
+  },
+  "dependencies": {
+    "@preact/signals": "2.11.4",
+    "preact": "11.2.0",
+    "ws": "8.23.1",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@types/ws": "8.18.2",
+    "electron": "45.5.0",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  },
+  "homepage": "https://runbulkhead.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Enuclea/Bulkhead.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Enuclea/Bulkhead/issues"
+  }
+}

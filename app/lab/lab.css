@@ -1,0 +1,445 @@
+* { box-sizing: border-box; }
+
+:root {
+  color-scheme: dark;
+  --lab-bg: #0b0d10;
+  --lab-panel: #13171c;
+  --lab-border: rgb(255 255 255 / .1);
+  --lab-fg: #e6ebf0;
+  --lab-muted: #8b96a3;
+  --lab-accent: #67b7cc;
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--lab-bg);
+  color: var(--lab-fg);
+  font: 13px/1.45 var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+}
+
+.lab-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--lab-border);
+  background: var(--lab-panel);
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+
+.lab-title {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.lab-title strong {
+  font-size: 15px;
+  letter-spacing: -0.01em;
+}
+
+.lab-title span {
+  color: var(--lab-muted);
+  font-size: 12px;
+}
+
+.lab-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgb(255 255 255 / .06);
+  border: 1px solid var(--lab-border);
+}
+
+.seg button {
+  border: 0;
+  background: none;
+  color: var(--lab-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.seg button[aria-pressed="true"] {
+  background: rgb(255 255 255 / .12);
+  color: var(--lab-fg);
+}
+
+.lab-link {
+  color: var(--lab-accent);
+  text-decoration: none;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid rgb(103 183 204 / .35);
+}
+
+.lab-link:hover {
+  background: rgb(103 183 204 / .12);
+}
+
+.lab-main {
+  padding: 18px 20px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+/* ---------- 3-theme side-by-side 1440x900 grid ---------- */
+.themes-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.theme-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.theme-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--lab-panel);
+  border: 1px solid var(--lab-border);
+}
+
+.theme-meta-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.theme-meta h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.theme-role {
+  font-size: 11.5px;
+  color: var(--lab-muted);
+}
+
+.token-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tok-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px 2px 4px;
+  border-radius: 6px;
+  background: rgb(255 255 255 / .04);
+  border: 1px solid var(--lab-border);
+  font: 11px var(--font-mono);
+  color: var(--lab-muted);
+}
+
+.tok-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  border: 1px solid rgb(255 255 255 / .18);
+  background: var(--sw);
+  flex: none;
+}
+
+/* Container holds a true 1440x900 iframe scaled smoothly to fit its grid column. */
+.frame-box {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1440 / 900;
+  border-radius: 11px;
+  overflow: hidden;
+  border: 1px solid var(--lab-border);
+  box-shadow: 0 18px 40px -22px rgb(0 0 0 / .85);
+  background: #0f1418;
+}
+
+.shell-frame {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1440px;
+  height: 900px;
+  border: 0;
+  transform-origin: 0 0;
+  transform: scale(var(--frame-scale, 0.3333));
+  display: block;
+}
+
+/* ---------- 12-swatch OKLCH palette sheet ---------- */
+.palette-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: 12px;
+  background: var(--lab-panel);
+  border: 1px solid var(--lab-border);
+}
+
+.palette-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.palette-head h2 {
+  margin: 0 0 4px;
+  font-size: 15px;
+}
+
+.palette-head p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--lab-muted);
+}
+
+.palette-head code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--lab-fg);
+}
+
+.shape-legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--lab-muted);
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgb(255 255 255 / .03);
+  border: 1px solid var(--lab-border);
+}
+
+.shape-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lg-circle {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #44a8e7;
+  display: inline-block;
+}
+
+.lg-sq {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  background: #0a3149;
+  box-shadow: inset 0 0 0 2px #44a8e7;
+  display: inline-block;
+}
+
+.lg-agent {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #222c4c;
+  box-shadow: inset 0 0 0 2px #7f99ef;
+  display: inline-block;
+}
+
+.palette-table-wrap {
+  overflow-x: auto;
+}
+
+.palette-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.palette-table th {
+  text-align: left;
+  padding: 8px 10px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--lab-muted);
+  border-bottom: 1px solid var(--lab-border);
+}
+
+.palette-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid rgb(255 255 255 / .05);
+  vertical-align: middle;
+}
+
+.swatch-id {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  white-space: nowrap;
+}
+
+.swatch-chip {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--sw);
+  flex: none;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / .22);
+}
+
+.swatch-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+
+.swatch-text strong {
+  font-size: 12.5px;
+}
+
+.swatch-text code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--lab-muted);
+}
+
+.theme-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--cell-bg);
+  color: var(--cell-fg);
+  border: 1px solid var(--cell-hair);
+}
+
+.preview-tile {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  font-size: 11.5px;
+  font-weight: 700;
+  background-color: var(--tile-bg);
+  background-image: var(--tile-sheen);
+  color: var(--tile-ink);
+  box-shadow: inset 0 0 0 1px var(--cell-hair), inset 0 0 0 2.5px var(--sw);
+}
+
+.tone-strips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.tone-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 2px 4px;
+  border-radius: 5px;
+  font: 10.5px var(--font-mono);
+  background: var(--pill-bg);
+  color: var(--cell-muted);
+  border: 1px solid var(--cell-hair);
+}
+
+.tone-pill i {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--sw);
+  border: 1px solid var(--cell-hair);
+  display: inline-block;
+}
+
+.cr-badge {
+  margin-left: auto;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font: 10.5px var(--font-mono);
+  font-weight: 650;
+  background: rgb(77 195 140 / .16);
+  color: var(--cr-fg);
+  white-space: nowrap;
+}
+
+/* ---------- ?hero=1 mode: zero lab chrome, studio showcase for runbulkhead.com ---------- */
+html[data-hero="1"],
+html[data-hero="1"] body {
+  height: 100%;
+  overflow: hidden;
+  background:
+    radial-gradient(120% 90% at 50% 0%, #17202a 0%, #0b0e12 60%, #07090c 100%);
+}
+
+html[data-hero="1"] [data-lab-chrome] {
+  display: none !important;
+}
+
+html[data-hero="1"] .lab-main {
+  height: 100%;
+  padding: 28px;
+  justify-content: center;
+  gap: 0;
+}
+
+html[data-hero="1"] .themes-grid {
+  gap: 20px;
+  align-items: center;
+}
+
+html[data-hero="1"] .frame-box {
+  border-radius: 12px;
+  border: 1px solid rgb(255 255 255 / .14);
+  box-shadow: 0 28px 64px -24px rgb(0 0 0 / .92), 0 0 0 1px rgb(0 0 0 / .45);
+}
+
+/* ---------- ?palette=1 mode: focused palette sheet capture ---------- */
+html[data-palette="1"] .lab-bar,
+html[data-palette="1"] .themes-grid {
+  display: none !important;
+}
+
+html[data-palette="1"] .lab-main {
+  padding: 16px;
+}

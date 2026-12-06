@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; frame-src 'self'; img-src data:" />
+    <title>Bulkhead — Phase 3A-1 Theme Lab</title>
+    <link rel="stylesheet" href="lab.css" />
+  </head>
+  <body>
+    <header class="lab-bar" data-lab-chrome>
+      <div class="lab-title">
+        <strong>Bulkhead Theme Lab</strong>
+        <span>Phase 3A-1 · Real shell bundle · 3 themes × 12 OKLCH space colours</span>
+      </div>
+      <div class="lab-controls">
+        <div class="seg" role="group" aria-label="Rail mode">
+          <button type="button" data-rail="list" aria-pressed="true">List rail</button>
+          <button type="button" data-rail="tiles" aria-pressed="false">Tiles rail</button>
+        </div>
+        <a class="lab-link" href="?hero=1">Hero mode</a>
+      </div>
+    </header>
+
+    <main class="lab-main">
+      <section class="themes-grid" id="themes-grid" aria-label="Theme comparison">
+        <article class="theme-card" data-theme-card="slate">
+          <div class="theme-meta" data-lab-chrome>
+            <div class="theme-meta-top">
+              <h2>Slate</h2>
+              <span class="theme-role">System Dark (default)</span>
+            </div>
+            <div class="token-row" data-tokens="slate"></div>
+          </div>
+          <div class="frame-box" data-frame-box>
+            <iframe
+              class="shell-frame"
+              data-theme-frame="slate"
+              title="Bulkhead Slate theme"
+              src="shell.html?theme=slate"
+              width="1440"
+              height="900"
+            ></iframe>
+          </div>
+        </article>
+
+        <article class="theme-card" data-theme-card="graphite">
+          <div class="theme-meta" data-lab-chrome>
+            <div class="theme-meta-top">
+              <h2>Graphite</h2>
+              <span class="theme-role">Manual Dark</span>
+            </div>
+            <div class="token-row" data-tokens="graphite"></div>
+          </div>
+          <div class="frame-box" data-frame-box>
+            <iframe
+              class="shell-frame"
+              data-theme-frame="graphite"
+              title="Bulkhead Graphite theme"
+              src="shell.html?theme=graphite"
+              width="1440"
+              height="900"
+            ></iframe>
+          </div>
+        </article>
+
+        <article class="theme-card" data-theme-card="paper">
+          <div class="theme-meta" data-lab-chrome>
+            <div class="theme-meta-top">
+              <h2>Paper</h2>
+              <span class="theme-role">System Light (chrome only)</span>
+            </div>
+            <div class="token-row" data-tokens="paper"></div>
+          </div>
+          <div class="frame-box" data-frame-box>
+            <iframe
+              class="shell-frame"
+              data-theme-frame="paper"
+              title="Bulkhead Paper theme"
+              src="shell.html?theme=paper"
+              width="1440"
+              height="900"
+            ></iframe>
+          </div>
+        </article>
+      </section>
+
+      <section class="palette-section" id="palette-section" data-lab-chrome aria-label="12-colour OKLCH palette sheet">
+        <div class="palette-head">
+          <div>
+            <h2>12-Colour OKLCH Space Palette &amp; Tones</h2>
+            <p>
+              <code>oklch(0.70 0.13 h)</code> at 30° steps (gamut-clamped via <code>core/tone.ts</code>).
+              Each row shows the live glass tile (with WCAG contrast) and <code>tones()</code> outputs (<code>railTop</code>, <code>railBottom</code>, <code>band</code>, <code>ink</code>) across all three themes.
+            </p>
+          </div>
+          <div class="shape-legend" aria-label="Shape grammar legend">
+            <span><i class="lg-circle"></i> Tab (50% circle)</span>
+            <span><i class="lg-sq"></i> App / Space (~27% rounded square)</span>
+            <span><i class="lg-agent"></i> Agent (50% circle, agent area)</span>
+          </div>
+        </div>
+        <div class="palette-table-wrap">
+          <table class="palette-table">
+            <thead>
+              <tr>
+                <th>Space Colour</th>
+                <th>Slate (Dark) — Tile &amp; tones()</th>
+                <th>Graphite (Dark) — Tile &amp; tones()</th>
+                <th>Paper (Light) — Tile &amp; tones()</th>
+              </tr>
+            </thead>
+            <tbody id="palette-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <script src="lab-page.js"></script>
+  </body>
+</html>

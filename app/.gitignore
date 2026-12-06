@@ -1,0 +1,13 @@
+node_modules/
+dist/
+dist-test/
+dist-lab/
+release/
+demo-shots/
+.env
+.env.*
+*.p12
+*.p8
+.DS_Store
+*.log
+lab/shots/
