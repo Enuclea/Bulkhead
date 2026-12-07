@@ -340,7 +340,7 @@ In v0.1.0, one-click screenshot capture, Space-folder saving, arrow/box/blur mar
 - **Per-space off switch** for any extension.
 - **1Password everywhere, one unlock (shipped in v0.1.0).** Bulkhead ships a first-class, tested 1Password integration: the carry-along extension runs in every Space, connects over native messaging to the 1Password 8 desktop app with live lock/unlock state in the toolbar, and has its autofill menus emptied on lend and blocked while a page is warped to an agent. Unlocking the 1Password app unlocks autofill in every Space after a one-time trust step in 1Password (*Settings → Browser* → add the signed Bulkhead app from `/Applications`). See [architecture](architecture.md#1password-plan).
 
-## Link routing
+## Link routing (planned)
 
 - Links clicked inside a space stay in that space.
 - Links from outside the browser (Teams, Outlook, a PSA ticket) go through rules. A domain or URL pattern maps to a space (`*.contoso.com`, `contoso.sharepoint.com` → Contoso). Anything unmatched asks you with a space picker, which can remember your choice.

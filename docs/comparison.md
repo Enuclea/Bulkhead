@@ -15,7 +15,7 @@ This page compares Bulkhead Browser's architecture honestly against the four alt
 | **AI agent delegation** | **Non-blocking off-screen Agent Warp** (MCP/CDP, single tab/app/group, site-fenced, instant *Take Control* / *Return* / latched *Kill Switch*) | Full remote debugging port or manual extension | None built-in | None built-in | Drives real cursor & keyboard; blocks user's screen |
 | **Account & config ownership** | Plain local `bulkhead.config.yaml`; **zero forced cloud account** | Local or Google account sync | Local or Mozilla account sync | Cloud account / subscription | Varies |
 | **Source availability & personal use** | Source-available ([BUSL-1.1](../LICENSE) → Apache-2.0 after 4 yr); **free forever for personal non-commercial use** | Closed source (Chromium open-source base) | Open source (MPL-2.0) | Closed source SaaS | Varies |
-| **Platforms today** | macOS Apple Silicon (`arm64`, macOS 13+) only today (no Windows or Linux on the current roadmap) | macOS, Windows, Linux, mobile | macOS, Windows, Linux, mobile | macOS, Windows, Linux | OS-dependent |
+| **Platforms today** | macOS Apple Silicon (`arm64`, macOS 13+) shipped today; Windows planned (`v0.1.x` → `v1.0`, Azure Artifact Signing setup in progress); Linux not planned | macOS, Windows, Linux, mobile | macOS, Windows, Linux, mobile | macOS, Windows, Linux | OS-dependent |
 
 ---
 
@@ -65,7 +65,7 @@ See [docs/architecture.md](architecture.md) for the exact isolation and Warp mec
 
 Being honest about current limits matters more than a clean checkmark row:
 
-- **Cross-platform availability:** Bulkhead is **macOS Apple Silicon (`arm64`, macOS 13+) only** today, with no Windows or Linux builds on the current roadmap (see [D3](decisions.md#d3-macos-only)). If you need Windows, Linux, or Intel Mac, Chrome Profiles, Firefox Containers, and Wavebox are available right now.
+- **Cross-platform availability:** Bulkhead ships first on **macOS Apple Silicon (`arm64`, macOS 13+)**. A Windows build is planned on the [v0.1.x → v1.0 roadmap](roadmap.md#near-term-v01x-to-v10) (Azure Artifact Signing setup in progress), and Linux is not on the current plan (see [D3](decisions.md#d3-macos-only)). If you need Windows, Linux, or Intel Mac today, Chrome Profiles, Firefox Containers, and Wavebox are available right now.
 - **Arbitrary Chrome extensions:** Bulkhead gives **1Password** a first-class, tested seat (including native messaging to the desktop app and sign-in popups), but Electron implements only a subset of Chrome's extension APIs. If your daily workflow depends on a large suite of arbitrary Chrome Web Store extensions, Chrome or Wavebox will support them more reliably today.
 - **Native desktop GUI automation:** Agent Warp scopes agents strictly to web pages inside Bulkhead. If an agent must click native macOS/Windows desktop applications outside the browser, OS-level computer-use tools are still needed for those steps.
 - **General-purpose browser maturity:** Bulkhead is in **Public Alpha (`v0.1.x`)**. If you want cross-device cloud bookmark/history sync, mobile companion apps, or deep Chrome DevTools extensions, Chrome and Firefox remain more mature general-purpose browsers.

@@ -1,6 +1,6 @@
 # Bulkhead: the app
 
-This is the product, not a spike. It's the Phase 1 "daily driver" from the [roadmap](../docs/roadmap.md#phase-1-daily-driver) and the agents of [Phase 2](../docs/roadmap.md#phase-2-agent), built on Electron 45.5.0 behind the engine adapter that [architecture](../docs/architecture.md#repository-layout) and [D5](../docs/decisions.md#d5-engine-electron-first-confirmed-by-spike-s1a-2026-12-02) call for. macOS on Apple Silicon only ([D3](../docs/decisions.md#d3-macos-only)).
+This is the product, not a spike. It implements the daily-driver browser and scoped agent bridge shipped in `v0.1.0` (see the [roadmap](../docs/roadmap.md#shipped-in-v010-public-alpha-macos-apple-silicon)), built on Electron 45.6.1 behind the engine adapter that [architecture](../docs/architecture.md#repository-layout) and [D5](../docs/decisions.md#d5-engine-electron-first-confirmed-by-spike-s1a-2026-12-02) call for. Currently ships for macOS on Apple Silicon ([D3](../docs/decisions.md#d3-macos-only)).
 
 ## Build and install
 
@@ -147,10 +147,10 @@ Options, for trying a build without touching your real data:
   - No client hints go with it, as none go with Firefox's.
   - The request and the page's own script say the same, and the page is loaded once. The tab switches as a page load starts; a redirect that crosses to or from the host is started again as a load of its own (`introduce` in `src/engine-electron/engine.ts`, the rules in `src/core/user-agent.ts`).
   - A page from that host shown inside another site's page is still told Chrome's.
-  - It began as a trial, to see whether Google lets in a browser that follows its rules. It does: the account it had refused under Chrome's name signed in. The [roadmap](../docs/roadmap.md#phase-0-spikes-that-decide-the-engine) has the whole account.
+  - It began as a trial, to see whether Google lets in a browser that follows its rules. It does: the account it had refused under Chrome's name signed in.
   - The watch Bulkhead keeps on a page's camera and microphone use leaves nothing a page can find: the page's own functions still read as the browser's.
 
-- **Agents** (Phase 2; how it behaves is in [concept](../docs/concept.md#agent-area-and-warp), what was decided in [D14 to D21](../docs/decisions.md#phase-2-decisions-d14-to-d21), and what the Phase 2 design review settled in [D22 to D26](../docs/decisions.md#the-owners-review-of-phase-2-d22-to-d26)).
+- **Agents** (Phase 2; how it behaves is in [concept](../docs/concept.md#agent-area-and-warp), what was decided in [D14 to D21](../docs/decisions.md#phase-2-decisions-d14-to-d21), and what the Phase 2 design review settled in [D22 to D26](../docs/decisions.md#the-phase-2-design-review-of-phase-2-d22-to-d26)).
   - **The agent area** is at the bottom of the rail, always last: each agent from `agents:` in the config, the spaces it has something from, and what it holds. Click to watch; *Take Control* and *Hand Back* are on the bar above the page.
   - **Warp** a tab, an app or an app group from its menu, with ⌃⌘W for the page in front, or by dragging it onto an agent. A sheet asks first: the mode, the sites, and what you ask of the agent. Nothing is lent until *Lend*.
   - **Return** from either end: one thing, one app out of a lent group, or *Return All* on a space, a group or an agent. The kill switch is ⌃⌥⌘., the button at the top of the agent area, and a command in the *Agents* menu.
@@ -169,7 +169,7 @@ Options, for trying a build without touching your real data:
   - **A config with an `agent:` entry in its rail** loads with a warning, and the entry is dropped: the agent area isn't a rail entry.
   - The stand-in Bulkhead puts in front of a page's `print()` (so that a page only an agent is at can't raise the Mac's print panel) leaves the function reading as the browser's, like the watch on the camera and microphone.
 
-What's left of the Phase 1 list is in the [roadmap](../docs/roadmap.md#phase-1-daily-driver).
+Current release status and upcoming work are tracked in the [roadmap](../docs/roadmap.md).
 
 ## Tests
 
@@ -268,12 +268,12 @@ Things found the hard way, each with where the answer lives. They are here so th
 - **The end-to-end test** (`npm run e2e`) has only ever run on this project's Mac (Apple Silicon). It needs a desktop to draw on and `openssl` on the path. One check, the from-the-internet mark on a download, is macOS's own and is skipped elsewhere.
 - **Its windows show on screen while it runs** and stay above other windows, because macOS doesn't draw the pages of a covered window. They don't take the keyboard.
 - **Only a signed developer Mac can sign, install and check against 1Password:** `scripts/mac-build.sh` needs the Developer ID certificate and the notary profile in its Keychain, and the 1Password app.
-- **What is built, what was checked and what is still open** is in [`docs/roadmap.md`](../docs/roadmap.md), Phase 1.
+- **What is built and what is planned next** is tracked in [`docs/roadmap.md`](../docs/roadmap.md).
 
 ## Where the open Phase 0 items plug in
 
 - **S2, sign-in compatibility.** Popups are tabs to extensions here from the start (`src/engine-electron/engine.ts`, `wireOpens`), which is the fix the Microsoft 365 retest was waiting for. Manual verification signed in to Microsoft in the installed app on 2026-12-04 and closed that item. Still to try under S2: a security key, and the other portals on the roadmap's list.
-  - **Google sign-in works when Bulkhead names itself.** Under Chrome's name Google let one account in and refused another ("This browser or app may not be secure"), in the same build and through the same pages, and telling it about the browser the way Chromium does (`src/core/client-hints.ts`) didn't change that. Told Bulkhead's own name on its sign-in host (above), it let the refused account in, passkey from 1Password included (2026-12-04). Google's published rules still don't allow a browser built on an embedding framework, so this can change on its side. The [roadmap](../docs/roadmap.md#phase-0-spikes-that-decide-the-engine) has what was found and the choices if it does.
+  - **Google sign-in works when Bulkhead names itself.** Under Chrome's name Google let one account in and refused another ("This browser or app may not be secure"), in the same build and through the same pages, and telling it about the browser the way Chromium does (`src/core/client-hints.ts`) didn't change that. Told Bulkhead's own name on its sign-in host (above), it let the refused account in, passkey from 1Password included (2026-12-04). Google's published rules still don't allow a browser built on an embedding framework, so this can change on its side. See [D5](../docs/decisions.md#d5-engine-electron-first-confirmed-by-spike-s1a-2026-12-02) and the [roadmap](../docs/roadmap.md#phase-4--teams--per-space-networking) for the engine fallback track if Google changes that policy.
 - **S6, DRM through castlabs' Electron ([D13](../docs/decisions.md)).** Three places, each marked:
   1. `package.json`: the `electron` dependency.
   2. `scripts/mac-build.sh`: `vmp_sign`, which runs before Apple's code signing.

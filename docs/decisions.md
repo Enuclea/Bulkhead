@@ -22,7 +22,7 @@ Each entry gives the decision, why it was made, and what it changes. Recorded 20
 **Why.** With a dozen client spaces, anything else is a dozen unlocks.
 
 **What it changes.**
-- 1Password becomes the gate for the engine decision ([spike S1](roadmap.md#phase-0-spikes-that-decide-the-engine)).
+- 1Password becomes the gate for the engine decision ([spike S1](roadmap.md#shipped-in-v010-public-alpha-macos-apple-silicon)).
 - Shared lock runs through the 1Password desktop app. The app only connects to browsers whose code signature it trusts. On macOS that means a properly signed app, added to the 1Password app's list of additional browsers.
 - So Apple Developer ID signing is needed from the first spike, not just at release.
 - Electron has no native messaging, so a plain extension can't reach the app. Spike S1 tests building that bridge ourselves. See [architecture](architecture.md#1password-plan).
@@ -38,7 +38,7 @@ Each entry gives the decision, why it was made, and what it changes. Recorded 20
   - the Screen Recording permission for capture
   - macOS default-browser registration
 - Distribution is a signed, notarized DMG (auto-update is not implemented yet).
-- Windows and Linux notes stay in [research](research.md) for later. They are out of the plan.
+- **Update (`v0.1.x` → `v1.0`):** macOS Apple Silicon remains the first shipped release (`v0.1.0`), and a Windows build (with Azure Artifact Signing setup in progress) is now on the [v0.1.x → v1.0 roadmap](roadmap.md#near-term-v01x-to-v10); Linux remains out of the current plan (notes stay in [research](research.md)).
 
 ## D4. Templates are golden images
 
@@ -145,7 +145,7 @@ A real build has to provide `webNavigation` the same way.
 - **Pair once per agent.** You make a pairing code for a named agent from your config and paste it into `bulkhead-connect` on that agent's machine. Three agents on one remote host are three pairings, each with its own key.
   - The two sides swap keys. The helper makes its own key pair, and each side pins the other's certificate.
   - Pairing lends nothing.
-- **After that, warping needs no code.** *Warp to Atlas* lends the item, and Atlas's helper connects with its paired key.
+- **After that, warping needs no code.** *Warp to Nightly* lends the item, and Nightly's helper connects with its paired key.
 - **No warp in hand: no access, and no connection.**
   - Bulkhead listens only while a pairing code is waiting or a remote agent holds something. With nothing lent to any remote agent, nothing listens, as in D7.
   - While it listens, it accepts only a paired agent that holds a grant at that moment. The agent's certificate is checked in the TLS handshake, before anything else is read, so a paired agent with nothing lent is turned away there.
@@ -267,7 +267,7 @@ Recorded 2026-12-04, as Phase 2 was built.
 
 **Decision.**
 - **The agent line is at the right end of the app bar's row,** which is the row just under the toolbar's icons, in every space. It has a fixed place and a fixed height and is there with no agent connected, so nothing in the window moves when an agent speaks.
-- **Counts, when they are built, go with the toolbar's icons above it.** The line itself carries only what agents say. (Counts are item 2 of the maintainer's second polish list in [Phase 1](roadmap.md#phase-1-daily-driver) and aren't built yet.)
+- **Counts, when they are built, go with the toolbar's icons above it.** The line itself carries only what agents say. (Global counts subsequently shipped in `v0.1.0`; see [Shipped](roadmap.md#shipped-in-v010-public-alpha-macos-apple-silicon).)
 - **What a post may be** is as the roadmap set it: one line of plain text, 80 characters at most, drawn as the dot of the space it's about, the agent's name, and the text. The name, the colour and the dot are Bulkhead's, from the config and from what is lent. Nothing an agent sends can set them.
 - **The numbers:** one post every 4 seconds for each agent. One that comes sooner waits, and a newer one replaces it. The last 24 posts are kept for the list behind the count.
 
@@ -413,7 +413,7 @@ Recorded 2026-12-05. the maintainer read Phase 2 as it was built and settled the
   - Anything else lent to an agent on another machine comes back by itself when the 30 seconds of [D16](#d16-a-dropped-connection-gets-30-seconds) run out, and the window gives MCP as the reason.
   - Lending is still yours to do while an agent can't connect. The sheet says first that it can't.
   - The window says what is still lent when MCP goes off. When MCP goes on, or a network is ticked, it says what that puts back within an agent's reach.
-- **It isn't the kill switch.** The kill switch takes everything back from every agent and leaves MCP on. *MCP On*, turned off, shuts every way in and leaves what is lent where it is.
+- **It isn't the kill switch.** *MCP On*, turned off, shuts every way in and leaves what is lent where it is. The kill switch takes everything back from every agent — and as hardened before `v0.1.0`, also latches MCP off until you explicitly re-enable it so existing tokens cannot reconnect automatically.
 
 **Why.**
 - **Which network a port is open on is a decision, and nobody was being asked.** The first build picked one address by itself: an overlay network's if this Mac was on one, and otherwise the LAN's. On a client's network or a hotel's, that put the listener, whenever it was open, in front of every machine there. Only a paired key gets past it ([D8](#d8-remote-agents-pair-once-and-hold-nothing-without-a-warp)), but nobody had chosen to open it there. From the review: "Never silently fall back to plain private LAN unless explicitly selected by the user; default sensibly to local/overlay interfaces only."
@@ -523,7 +523,7 @@ Recorded 2026-12-05. the maintainer read Phase 2 as it was built and settled the
 
 - **Decision:** Apps can opt in to global unread counts (`count: true`, optional `count_from: auto | title | badge | notifications`). Non-zero counts render as up to six compact chips (space colour dot, app icon, tabular count pill, plus `+N` overflow menu) in the address row's `.tools` strip above the agent line ([D18](#d18-the-agent-line-sits-under-the-toolbars-icons)), and never set the macOS Dock badge.
 - **Signals & isolation:** `title` parses conservative numeric prefixes (`(3) Inbox`, `Inbox (12)`, `(99+)`, `[5]`) while rejecting bare years and mid-title numbers; `badge` proxies `navigator.setAppBadge` / `clearAppBadge` in the page's main world and resolves without calling the native implementation so the Dock never leaks counts, accepting only main-frame IPC rate-limited per view; `notifications` counts hidden-page `Notification` / `showNotification` calls until the app is shown. `ShellState.counts` carries only the integer count, app/space identifiers, icon, colour, and `stale`/`lent` flags — never page title text. Service workers in every space run a preload suppressing `WorkerNavigator.prototype.setAppBadge/clearAppBadge` and frames synchronously wrap dynamically created same-origin `about:blank`/`srcdoc` subwindows paired with a 500 ms main-process `app.dock` backstop so there is no lasting Dock badge (<=0.5 s flash possible on exotic DOM routes outside the renderer patch list); `bulkhead:badge` uses trailing-edge 10/s coalescing so rapid bursts converge on the latest count, and `bulkhead:notified` requires both `Notification.permission === 'granted'` and main-frame origin. Lent apps freeze their chip as stale with the agent mark and remain tainted-stale after return until the user triggers a fresh reload/navigation (or wake), blocking timers planted while lent from spoofing counts; agent MCP responses and the activity log never expose counts. Incognito spaces never persist counts to `state.json` and are skipped by auto-warm.
-- **Lifecycle (space doze & 30-second auto-warm):** Under normal memory, opted-in counted apps stay awake so alerts arrive reliably even when their space goes idle; idle spaces enter **doze** (sleeping non-counted tabs and unloading extensions while leaving counted apps live) and reload extensions on return. Under memory pressure, counted apps freeze like any other tab and their chip dims (`stale: true`) showing the last count. As an explicit opt-in exception to [D6](#d6-spaces-open-on-demand-never-all-at-once) (spaces open on demand), 30 seconds after launch Bulkhead quietly warms spaces that contain opted-in counted apps in background doze mode (loading only the counted apps, never extensions or other tabs) so unread counts appear without switching through every client space.
+- **Lifecycle (space doze & 30-second auto-warm):** Under normal memory, opted-in counted apps stay awake so alerts arrive reliably even when their space goes idle; idle spaces enter **doze** (sleeping non-counted tabs and unloading extensions while leaving counted apps live) and reload extensions on return. Under memory pressure, counted apps freeze like any other tab and their chip dims (`stale: true`) showing the last count. As an explicit opt-in exception to [D6](#d6-footprint-small-by-rule) (spaces open on demand), 30 seconds after launch Bulkhead quietly warms spaces that contain opted-in counted apps in background doze mode (loading only the counted apps, never extensions or other tabs) so unread counts appear without switching through every client space.
 
 ### D30. Always-present media controls, multi-source recency, lent-page audio boundaries, and global Silence hotkey
 

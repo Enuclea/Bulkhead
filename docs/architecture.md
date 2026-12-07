@@ -30,7 +30,7 @@ That conflicts with [D2](decisions.md#d2-1password-shared-lock-is-required) and 
 - **Electron partitions are exactly the isolation we want.** Each one is a separate network context with its own cookie jar, cache, socket pool, storage, permissions and proxy.
 - **Warp is cheap in Electron.** A `WebContentsView` can be detached from one region and attached to another without reloading.
 - **CDP per tab** (`webContents.debugger`) is the right primitive for a scoped agent.
-- **The known ceiling is extensions.** It's the same wall that moved Wavebox from Electron to Chromium in 2020, after which 1Password X started working there. So we test 1Password first ([Phase 0](roadmap.md#phase-0-spikes-that-decide-the-engine)) and keep the domain model and UI engine-agnostic. If we move to a fork later, we replace the adapter, not the product.
+- **The known ceiling is extensions.** It's the same wall that moved Wavebox from Electron to Chromium in 2020, after which 1Password X started working there. So we verified 1Password first (shipped in [v0.1.0](roadmap.md#shipped-in-v010-public-alpha-macos-apple-silicon)) and keep the domain model and UI engine-agnostic. If we move to a fork later, we replace the adapter, not the product.
 - **The decisions favor it.** One person building in TypeScript ([D1](decisions.md#d1-audience-one-user-first-then-techs-maybe-source-available-later)) on one platform ([D3](decisions.md#d3-macos-only)) gets the most out of Electron's lower cost. See [D5](decisions.md#d5-engine-electron-first-confirmed-by-spike-s1a-2026-12-02).
 
 **Switch to the fork track if** either of these happens:
@@ -252,7 +252,7 @@ This lends a tab, an app or an app group to an agent on another machine.
 - **Bulkhead's side** is [`app/src/agent/remote.ts`](../app/src/agent/remote.ts).
 - **The helper** is [`app/src/connect/`](../app/src/connect), built into the app as one file, `bulkhead-connect.cjs`. *Save the bulkhead-connect Helper…* in the *Agents* menu writes it out, to be copied to the agent's machine. It needs Node and nothing else.
 - **What the two share** (the frames on the wire, the certificates, the protocol's version) is [`app/src/link/`](../app/src/link).
-- The spike it grew from is in [`earlier prototypes`](docs/architecture.md).
+- The spike design is summarized in [Remote warp](#remote-warp) above.
 
 **What Phase 2 changed from the spike:**
 - **An app or a group, not only a tab.** It's a grant with more views in it.
@@ -374,7 +374,7 @@ What the spike has to find out:
 
 **Passes** when the real extension works in 3+ spaces for a full workday on a single app unlock, with its inline menu, saving new logins, and passkeys.
 
-**What the spike found** ([earlier prototypes](docs/architecture.md), Electron 45 / Chromium 156):
+**What the spike found** (Electron 45 / Chromium 156):
 - **Electron has non-working stubs.** It exposes `chrome.runtime.connectNative` and `sendNativeMessage`, but they always fail. The bridge replaces them rather than filling a gap.
 - **Sandboxing is required.** Service-worker preloads only run in sandboxed renderers, and an extension's background worker is sandboxed only after `app.enableSandbox()`. Every renderer is sandboxed anyway under our [security rules](#security-hardening).
 - **Both namespaces need patching.** 1Password uses the `browser` namespace, which in Chromium 156 is a separate object from `chrome`.
@@ -454,7 +454,7 @@ For Bulkhead, the first is not overhead. Chromium *is* the browser, the same eng
 | Sleeping | Save the navigation entries with their page state (`navigationHistory.getAllEntries()`, which includes scroll position and form values), the title, the favicon and the top frame's `sessionStorage`. Destroy the `WebContents`. On activation, create a new one in the same partition and `navigationHistory.restore()` the entries. A tab preload puts `sessionStorage` back before the page's scripts run. |
 | Closed | Ephemeral only: close after the unseen timer and keep a history entry. |
 
-Proven in [spike S4](docs/architecture.md). What it showed for the build:
+Lifecycle validation findings for the build:
 - **A frozen page runs nothing.** That includes `executeJavaScript`, which never returns. Read what a sleep would lose (`sessionStorage`, dirty forms) just before freezing.
 - **Don't send CDP page commands to a fresh `WebContents`.** It has no renderer until it navigates, and those commands never return. That's why `sessionStorage` goes back through the preload. The main process answers once per wake, and only for the top frame at the snapshot's origin.
 - **Don't discard in place** (`forcefullyCrashRenderer` and reload). It loses the scroll position and typed text, and can take down other tabs that share the process.
@@ -462,7 +462,7 @@ Proven in [spike S4](docs/architecture.md). What it showed for the build:
   - Electron honors that request even from a page you never touched, unlike Chrome. So only ask pages that have had a click or key press since they loaded (`input-event`). Pages you haven't touched just close.
 - **Audio:** `audio-state-changed` stays audible while a tab is muted, so muted music is still protected. Chromium reports silence about 370 ms after audio stops, and the grace period starts then.
 - **Occlusion:** macOS marks the pages of a covered window `hidden` and throttles their timers. That's separate from the lifecycle's own idea of hidden (any tab not on screen).
-- **No Widevine in stock Electron,** so DRM media won't play. See [open question 5](roadmap.md#open-questions).
+- **No Widevine in stock Electron,** so DRM media won't play. See [Open questions](roadmap.md#open-questions) (DRM media).
 
 - **Policy resolution:** tab override → app → site rule → app group → space default (apps or ad-hoc tabs) → global. The resolved policy and the rule that set it are shown on hover.
 - **Protection signals:**
