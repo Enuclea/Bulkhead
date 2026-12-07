@@ -14,7 +14,7 @@ Bulkhead is a source-available browser designed to isolate administrative sessio
 
 Report vulnerabilities privately through either:
 1. **GitHub Private Vulnerability Reporting:** https://github.com/Enuclea/Bulkhead/security/advisories/new
-2. **Email:** `security@enuclea.com`
+2. **Email:** `bulkhead@enuclea.com`
 
 Include:
 - Bulkhead version and macOS version (`arm64`)
