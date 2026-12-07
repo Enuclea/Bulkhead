@@ -1,0 +1,12 @@
+.claude/
+.env
+.env.*
+*.p12
+*.p8
+*.cer
+*.provisionprofile
+.DS_Store
+*.log
+node_modules/
+demo-shots/
+release/

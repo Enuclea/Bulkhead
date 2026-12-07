@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!-- Mirrors src/shell/index.html: loads lab-api.js before shell.js and candidate.css after shell.css. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:" />
+    <title>Bulkhead — Theme Lab</title>
+    <link rel="stylesheet" href="shell.css" />
+    <link rel="stylesheet" href="candidate.css" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script src="lab-api.js"></script>
+    <script src="shell.js"></script>
+  </body>
+</html>

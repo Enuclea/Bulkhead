@@ -1,0 +1,178 @@
+# Bulkhead config: illustrative example.
+# Layout and behavior only. Cookies, storage and passwords are never stored here.
+# Every object has a stable id; order is always an explicit list.
+#
+# A space's `color` is any colour, written "#rrggbb". However loud it is, the side bar and the
+# frame around the page take only a quiet tone of it; the colour itself shows on small marks,
+# such as the ring on the space's tile. A space or an app can have an `icon`: the
+# name of a built-in icon, or a letter or two, or an emoji. Without one a space shows its
+# initials, and an app shows its site's own icon.
+# Built-in icons: building, store, home, briefcase, person, people, heart, medical, law,
+#   bank, cap, cart, truck, plane, leaf, cup, music, book, wrench, server, database, cloud,
+#   monitor, terminal, code, bug, shield, lock, key, globe, chart, mail, chat, phone,
+#   calendar, clock, doc, folder, ticket, tag, flag, star, bolt, bell, pin, camera,
+#   paintbrush, gear, wifi, cpu, clipboard, card, sparkle, sun, rocket, compass
+#
+
+version: 1
+
+sources:                                  # mirrored, read-only layers (merged first)
+  - id: src-enuclea-standard
+    url: https://config.example.com/bulkhead/standard.yaml
+    signing_key: ed25519:REPLACE_WITH_PINNED_PUBLIC_KEY
+    poll: 1h
+
+defaults:
+  lifecycle:
+    apps: standard
+    tabs: standard
+  policies:                               # editable timings
+    standard:   { freeze_after: 10m, sleep_after: 60m }
+    aggressive: { freeze_after: 1m,  sleep_after: 5m }
+    ephemeral:  { freeze_after: 1m,  sleep_after: 5m, close_after: 10m }
+  media_grace_after_pause: 30m
+  space_sleep_after: 2h                   # a space left alone this long sleeps its tabs and stops its extensions
+  ask_where_to_save: false                # true: every download asks where to save; false: it goes to its space's folder
+  capture:
+    folder: "{{space.downloads}}/Captures"
+
+site_rules:                               # lifecycle by site, below app and tab overrides
+  - match: "*.pinterest.com"
+    lifecycle: ephemeral
+  - match: "music.youtube.com"
+    lifecycle: always_awake
+
+extensions:
+  - id: ext-1password
+    name: 1Password
+    mode: carry_along                     # every space
+    store_id: aeblfdkhhhdcdjpifhhbdiojplfjncoa   # its Chrome Web Store ID; `path:` loads an unpacked folder instead
+  - id: ext-ublock
+    name: uBlock Origin Lite
+    mode: carry_along
+    disabled_in: [sp-contoso]             # a client portal that breaks with it
+  - id: ext-vendor-tool
+    name: Fabrikam Vendor Helper
+    mode: space_local
+    spaces: [sp-fabrikam]
+
+templates:                                # golden images: placements are read-only references,
+                                          # per-space differences come only from space variables
+  - id: tpl-m365
+    version: 7                            # every change is versioned; roll back the template, not a space
+    name: M365 Admin
+    apps:
+      - { id: app-m365-admin,  name: Admin center, url: "https://admin.microsoft.com/",  mode: return, icon: shield }
+      - { id: app-m365-entra,  name: Entra,        url: "https://entra.microsoft.com/",  mode: follow }
+      - { id: app-m365-intune, name: Intune,       url: "https://intune.microsoft.com/", mode: follow }
+      - { id: app-m365-azure,  name: Azure,        url: "https://portal.azure.com/#@{{tenant.domain}}/", mode: return }
+
+rail:                                     # explicit order: what you see is what's saved
+  - group: { id: grp-internal, name: Internal, collapsed: false }
+    spaces: [sp-ops, sp-personal]
+  - separator: sep-1
+  - group: { id: grp-clients, name: Clients, collapsed: false }
+    spaces: [sp-contoso, sp-fabrikam, sp-northwind]
+  - separator: sep-2
+  - spaces: [sp-scratch]
+                                          # the agent area is always drawn under all of this, from agents:
+
+spaces:
+  - id: sp-ops
+    name: Internal Ops
+    color: "#5b8def"
+    icon: building                        # in place of its initials: a built-in icon, a letter or two, or an emoji
+    icon_background: "#16324f"            # the colour behind it; without one the tile is light
+    variables: { tenant.domain: ops.onmicrosoft.com }
+    templates: [tpl-m365]
+    app_bar: [ag-enuclea-finance, tpl-m365]   # the order of the groups on the app bar, templates and app groups
+                                          # together; any not named follow, templates first; loose apps come last
+    apps:
+      - { id: app-mail,    name: Mail,    url: "https://outlook.office.com/mail/", mode: follow }
+      - { id: app-tickets, name: Tickets, url: "https://psa.example.com/",         mode: follow, icon: ticket }   # in place of the site's own icon
+    app_groups:                           # local: this space only
+      - id: ag-enuclea-finance
+        name: Finance
+        lifecycle: aggressive
+        apps:
+          - { id: app-books, name: Books, url: "https://books.example.com/", mode: return }
+    companion_groups:
+      - id: cg-enuclea-ai
+        name: Internal Ops AI
+        apps:
+          - { id: app-ai, name: Claude, url: "https://claude.ai/", mode: follow, lifecycle: always_awake }
+      - id: cg-enuclea-docs
+        name: Runbooks
+        links: left                       # a plain click on a link opens it in the space you're working in (URL only)
+        apps:
+          - { id: app-docs, name: Runbooks, url: "https://docs.example.com/", mode: follow }
+
+  - id: sp-personal
+    name: Personal
+    color: "#e0a64e"
+    icon: "🏡"
+    agent: { allow_warp: false }
+    hide_companion: true                  # the companion panel stays out of sight here
+    lifecycle: { tabs: aggressive }
+    apps:
+      - { id: app-yt, name: YouTube, url: "https://www.youtube.com/", mode: follow, lifecycle: always_awake }
+
+  - id: sp-contoso
+    name: Contoso
+    color: "#43b88e"
+    variables:
+      tenant.domain: contoso.onmicrosoft.com
+      tenant.id: 00000000-0000-0000-0000-000000000001
+    downloads: ~/Downloads/Clients/Contoso
+    lifecycle: { apps: standard, tabs: aggressive }
+    templates: [tpl-m365]
+    apps:
+      - { id: app-contoso-fw, name: Firewall, url: "https://fw.contoso.example/", mode: return }
+    link_rules:
+      - "*.contoso.com"
+      - "contoso.sharepoint.com"
+    agent:                                # what agents may do with this space's pages
+      allow_warp: true                    # false: nothing from this space can be lent
+      navigation: ["*.microsoft.com", "*.microsoftonline.com", "*.azure.com"]   # where what's lent may go
+      new_tabs_in_space_identity: false   # true: an agent may open new tabs signed in as this space
+      cookie_access: false                # agents never get a space's cookies in this build
+      record: true                        # keep pictures of what's lent, with the activity log
+      standing:                           # for an agent that works with nobody at the Mac: off unless listed.
+                                          # An entry lends nothing by itself. Warp that app to that agent once
+                                          # and it stays lent, across restarts, until you return it.
+        - { agent: ag-nightly, app: app-contoso-fw, mode: read_only }
+
+  - id: sp-fabrikam
+    name: Fabrikam
+    color: "#e07a6a"
+    proxy: socks5://egress-fabrikam.example:1080   # client allowlists this egress IP
+    variables: { tenant.domain: fabrikam.onmicrosoft.com }
+    templates: [tpl-m365]
+
+  - id: sp-northwind
+    name: Northwind
+    color: "#d670b0"
+    variables: { tenant.domain: northwind.onmicrosoft.com }
+    templates: [tpl-m365]
+
+  - id: sp-scratch
+    name: Scratch
+    color: "#7d8893"
+    incognito: true                       # storage wiped on close and at startup
+    lifecycle: { apps: ephemeral, tabs: ephemeral }
+
+agents:                                   # each one gets an entry at the bottom of the rail
+  - id: ag-claude
+    name: Claude
+    color: "#b18cf0"
+    connect: [mcp, cdp]                   # token issued per agent, localhost only
+    own_identity: true                    # its own partition; never your logins
+  - id: ag-nightly
+    name: Nightly
+    color: "#6fb3e0"
+    connect: [remote]                     # pairs once with bulkhead-connect on its machine (D8);
+                                          # the pairing key lives in Bulkhead's state, never here
+    machine: remote host                     # shown beside its name in the agent area
+    remote_mode: interactive              # the mode offered first at each warp: read_only, interactive or scripted
+
+overrides: {}                             # local changes to mirrored items (never templates), keyed by id

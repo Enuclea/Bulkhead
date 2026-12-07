@@ -1,0 +1,46 @@
+# The signed Apple Silicon build. scripts/mac-build.sh drives this: electron-builder builds and signs
+# with the Developer ID, and the script notarizes and staples with Apple's notarytool, using
+# credentials kept in the login Keychain.
+appId: com.enuclea.bulkhead
+productName: Bulkhead
+copyright: Copyright © 2026 Enuclea
+directories:
+  output: release
+  buildResources: build
+# Everything is bundled into dist/ by scripts/build.mjs, so no node_modules ship.
+files:
+  - dist/**
+  - package.json
+  - "!node_modules/**"
+asar: true
+# English-only Chromium locales (decision D6).
+electronLanguages:
+  - en
+mac:
+  category: public.app-category.productivity
+  icon: build/icon.icns
+  minimumSystemVersion: "13.0"
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  notarize: false
+  extendInfo:
+    NSCameraUsageDescription: A site you allowed in one of your spaces wants to use the camera.
+    NSMicrophoneUsageDescription: A site you allowed in one of your spaces wants to use the microphone.
+    NSLocationUsageDescription: A site you allowed in one of your spaces wants to know your location.
+    NSBluetoothAlwaysUsageDescription: A site you allowed in one of your spaces wants to use Bluetooth, for example a security key.
+dmg:
+  writeUpdateInfo: false
+  sign: false
+# Electron fuses (docs/architecture.md, "Security hardening"). The app can't be run as plain Node
+# or be handed Node options, only loads its code from the signed asar, and encrypts cookies with a
+# key in the Keychain. If the build moves to castlabs' Electron (decision D13), check this list
+# against the fuses their signing service allows.
+electronFuses:
+  runAsNode: false
+  enableCookieEncryption: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true

@@ -1,0 +1,1282 @@
+<title>Bulkhead Browser Mockup (the earlier design)</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: short intro, then a full browser window (rail | address+apps+tabs+page | companion rail) in its own horizontal scroller, then a concept legend. Dark-first, mirrored for light. */
+:root {
+  color-scheme: dark;
+  --page: #0b1013; --chrome: #141a1f; --rail: #0f1418; --raise: #1b2228; --raise-2: #232c33; --line: #29333b;
+  --fg: #e2e8ec; --muted: #8693a0; --accent: #67b7cc; --agent: #b590f2;
+  --web: #182027; --web-fg: #e2e8ec; --web-muted: #8c98a4; --web-line: #26303a; --web-raise: #1d262e;
+  --ok: #4dc38c; --warn: #e3b04e; --bad: #e8747d;
+  --toast-bg: #e2e8ec; --toast-fg: #0b1013;
+  --shadow: 0 24px 48px -20px rgba(0, 0, 0, .65), 0 2px 6px rgba(0, 0, 0, .3);
+  --l1: #ed6a5e; --l2: #f5bf4f; --l3: #61c554;
+  --vid-a: #2a2140; --vid-b: #0f2c35; --vid-fg: #f2f4f6;
+  --c-agent: #b590f2; --c-enuclea: #5e8ff0; --c-personal: #e2a84f; --c-contoso: #46b98f;
+  --c-fabrikam: #e27c6b; --c-northwind: #d672b2; --c-scratch: #818c97;
+  --ico-fg: #0b1013; --tint-top: 8%; --tint-bot: 40%;
+  --font-ui: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+    --page: #e8ecef; --chrome: #f6f8f9; --rail: #eaeef1; --raise: #ffffff; --raise-2: #dfe6eb; --line: #d2d9df;
+    --fg: #17202a; --muted: #596673; --accent: #1a7d96; --agent: #7247d4;
+    --web: #ffffff; --web-fg: #17202a; --web-muted: #5a6774; --web-line: #e4e9ed; --web-raise: #f5f7f9;
+    --ok: #178a56; --warn: #946705; --bad: #c23d4a;
+    --toast-bg: #17202a; --toast-fg: #f6f8f9;
+    --shadow: 0 24px 48px -22px rgba(20, 32, 44, .35), 0 2px 6px rgba(20, 32, 44, .12);
+    --c-agent: #7247d4; --c-enuclea: #2f68d8; --c-personal: #a96d0c; --c-contoso: #16865f;
+    --c-fabrikam: #c64f3c; --c-northwind: #b03f8b; --c-scratch: #5f6b77;
+  --ico-fg: #ffffff; --tint-top: 6%; --tint-bot: 30%;
+  }
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --page: #e8ecef; --chrome: #f6f8f9; --rail: #eaeef1; --raise: #ffffff; --raise-2: #dfe6eb; --line: #d2d9df;
+  --fg: #17202a; --muted: #596673; --accent: #1a7d96; --agent: #7247d4;
+  --web: #ffffff; --web-fg: #17202a; --web-muted: #5a6774; --web-line: #e4e9ed; --web-raise: #f5f7f9;
+  --ok: #178a56; --warn: #946705; --bad: #c23d4a;
+  --toast-bg: #17202a; --toast-fg: #f6f8f9;
+  --shadow: 0 24px 48px -22px rgba(20, 32, 44, .35), 0 2px 6px rgba(20, 32, 44, .12);
+  --c-agent: #7247d4; --c-enuclea: #2f68d8; --c-personal: #a96d0c; --c-contoso: #16865f;
+  --c-fabrikam: #c64f3c; --c-northwind: #b03f8b; --c-scratch: #5f6b77;
+  --ico-fg: #ffffff; --tint-top: 6%; --tint-bot: 30%;
+}
+
+* { box-sizing: border-box; }
+body { background: var(--page); color: var(--fg); font-family: var(--font-ui); font-size: 14px; line-height: 1.45; -webkit-font-smoothing: antialiased; }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.i { width: 16px; height: 16px; flex: none; display: block; }
+.mono { font-family: var(--font-mono); font-size: .92em; }
+
+.wrap { max-width: 1340px; margin: 0 auto; padding-block: 28px 44px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: flex; flex-direction: column; gap: 20px; }
+.earlier { margin: 0; padding: 12px 16px; border-radius: 10px; border: 1px solid var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--fg); font: 400 13.5px/1.55 var(--font-ui); max-width: none; }
+.earlier b { display: block; margin-bottom: 2px; font-weight: 700; }
+.earlier code { font-family: var(--font-mono); font-size: .92em; }
+.intro { display: flex; flex-wrap: wrap; gap: 14px 40px; align-items: flex-end; justify-content: space-between; }
+.intro h1 { margin: 0; font: 700 28px/1.1 var(--font-ui); letter-spacing: -.02em; text-wrap: balance; }
+.intro h1 span { color: var(--muted); font-weight: 500; }
+.intro p { margin: 8px 0 0; color: var(--muted); max-width: 64ch; }
+.try { display: flex; flex-wrap: wrap; gap: 6px; max-width: 560px; }
+.try span { font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+.try b { color: var(--fg); font-weight: 600; }
+
+.scroller { overflow-x: auto; border-radius: 14px; }
+#pops { position: absolute; inset: 0; pointer-events: none; }
+#pops .pop { pointer-events: auto; }
+.win { position: relative; min-width: 1080px; height: 680px; display: grid; grid-template-columns: 208px minmax(0, 1fr) 56px; grid-template-rows: minmax(0, 1fr); background: var(--chrome); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; box-shadow: var(--shadow); --sc: var(--c-contoso); --rc: var(--c-contoso); }
+
+/* ---------- space rail ---------- */
+/* The rail takes the current space's colour (--rc), so you always know whose identity you're in. */
+.rail { background: linear-gradient(180deg, color-mix(in srgb, var(--rc) var(--tint-top), var(--rail)) 0%, color-mix(in srgb, var(--rc) var(--tint-bot), var(--rail)) 100%); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+.rail-top { display: flex; align-items: center; padding-right: 10px; }
+.lights { display: flex; gap: 7px; padding: 15px 14px 8px; }
+.rail-mode { margin: 6px 0 0 auto; display: flex; gap: 2px; padding: 2px; border-radius: 7px; background: color-mix(in srgb, var(--fg) 8%, transparent); }
+.rail-mode button { width: 24px; height: 22px; display: grid; place-items: center; border: 0; border-radius: 5px; background: none; color: var(--muted); cursor: pointer; }
+.rail-mode button[aria-pressed="true"] { background: var(--raise); color: var(--fg); }
+.rail-mode .i { width: 14px; height: 14px; }
+.lights i { width: 11px; height: 11px; border-radius: 50%; }
+.lights i:nth-child(1) { background: var(--l1); } .lights i:nth-child(2) { background: var(--l2); } .lights i:nth-child(3) { background: var(--l3); }
+.rail-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 8px 8px; display: flex; flex-direction: column; gap: 1px; }
+.rg-h { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 12px 8px 4px; background: none; border: 0; color: var(--muted); font-size: 10.5px; font-weight: 600; letter-spacing: .09em; text-transform: uppercase; cursor: pointer; }
+.rg-h .i { width: 13px; height: 13px; transition: transform .15s; }
+.rg-h[aria-expanded="false"] .i { transform: rotate(-90deg); }
+.rg-static { padding: 12px 8px 4px; color: var(--muted); font-size: 10.5px; font-weight: 600; letter-spacing: .09em; text-transform: uppercase; }
+.sep { height: 1px; background: var(--line); margin: 8px 8px 2px; }
+.sp-row { display: flex; align-items: center; border-radius: 8px; }
+.sp-row:hover { background: var(--raise); }
+.sp { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; border: 0; background: none; cursor: pointer; text-align: left; font-size: 13px; font-weight: 500; }
+.sp[aria-current="true"] { background: var(--raise-2); }
+.sp .nm { min-width: 0; display: flex; flex-direction: column; line-height: 1.2; }
+.sp .nm small { font-size: 11px; color: var(--muted); font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sp .nm small.ag-t { color: var(--agent); }
+.sp-mute { flex: none; width: 26px; height: 26px; margin-right: 4px; display: grid; place-items: center; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }
+.sp-mute:hover { background: var(--raise-2); color: var(--fg); }
+.sp-mute .i { width: 15px; height: 15px; }
+.ico { position: relative; flex: none; width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; font-size: 11.5px; font-weight: 700; color: var(--c); background: color-mix(in srgb, var(--c) 20%, transparent); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--c) 55%, transparent); }
+.ico .i { width: 16px; height: 16px; }
+.ico.lg { width: 44px; height: 44px; border-radius: 12px; font-size: 16px; }
+.ico.lg .i { width: 24px; height: 24px; }
+.ico.sm { width: 24px; height: 24px; border-radius: 7px; font-size: 10px; }
+.ov { position: absolute; right: -6px; bottom: -6px; width: 17px; height: 17px; border-radius: 50%; display: grid; place-items: center; background: var(--rail); color: var(--fg); box-shadow: 0 0 0 1.5px var(--line); }
+.ov .i { width: 11px; height: 11px; }
+.wdot { position: absolute; left: -3px; top: -3px; width: 9px; height: 9px; border-radius: 50%; background: var(--agent); box-shadow: 0 0 0 2px var(--rail); }
+.ring { position: absolute; inset: -4px; border-radius: 11px; border: 2px solid transparent; border-top-color: var(--agent); border-right-color: var(--agent); animation: spin 1.1s linear infinite; }
+.needs { position: absolute; right: -4px; top: -4px; width: 11px; height: 11px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 2px var(--rail); }
+.sp.agent .nm small { color: var(--agent); }
+.rail-foot { padding: 8px; border-top: 1px solid var(--line); }
+.add { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 8px; border: 0; border-radius: 8px; background: none; color: var(--muted); cursor: pointer; font-size: 12.5px; }
+.add:hover { background: var(--raise); color: var(--fg); }
+/* Rail on a tinted background: translucent highlights, and boxy solid space icons. */
+.rail .sp-row:hover, .rail .add:hover { background: color-mix(in srgb, var(--fg) 7%, transparent); }
+.rail .sp[aria-current="true"] { background: color-mix(in srgb, var(--fg) 11%, transparent); }
+.rail .ico { width: 30px; height: 30px; border-radius: 6px; font-size: 12px; background: var(--c); color: var(--ico-fg); box-shadow: inset 0 0 0 1px rgb(0 0 0 / .14); }
+.rail .sp[aria-current="true"] .ico { box-shadow: 0 0 0 2px var(--rail), 0 0 0 3.5px var(--c); }
+.rail .ring { border-radius: 9px; }
+.rg-items { display: flex; flex-direction: column; gap: 1px; }
+.nm-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Tiles: spaces side by side, three to a row, to fit many clients in a short rail. */
+.rail.tiles .rg-items { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 2px 0; }
+.rail.tiles .sp-row { flex-direction: column; min-width: 0; }
+.rail.tiles .sp { width: 100%; flex-direction: column; gap: 5px; padding: 8px 2px 6px; text-align: center; }
+.rail.tiles .ico { width: 40px; height: 40px; border-radius: 7px; font-size: 15px; }
+.rail.tiles .ico .i { width: 20px; height: 20px; }
+.rail.tiles .nm { width: 100%; align-items: center; font-size: 10.5px; }
+.rail.tiles .nm-t { max-width: 100%; }
+.rail.tiles .nm small, .rail.tiles .sp-mute { display: none; }
+
+/* ---------- top: address, apps, tabs ---------- */
+.main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.addr { display: flex; align-items: center; gap: 4px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.ib { position: relative; flex: none; width: 30px; height: 30px; display: grid; place-items: center; border: 0; border-radius: 7px; background: none; color: var(--muted); cursor: pointer; }
+.ib:hover, .ib[aria-expanded="true"], .ib[aria-pressed="true"] { background: var(--raise); color: var(--fg); }
+.ib .i { width: 17px; height: 17px; }
+.url { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 34px; margin: 0 6px; padding: 0 4px 0 4px; border-radius: 9px; background: var(--rail); border: 1px solid var(--line); }
+.idchip { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px 3px 7px; border-radius: 6px; font-size: 12px; font-weight: 600; white-space: nowrap; color: var(--c); background: color-mix(in srgb, var(--c) 16%, transparent); }
+.idchip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
+.idchip .i { width: 13px; height: 13px; }
+.host { flex: 1; min-width: 0; font: 12.5px var(--font-mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.host b { color: var(--fg); font-weight: 500; }
+.modechip { flex: none; font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); padding: 2px 7px; border: 1px solid var(--line); border-radius: 5px; }
+.warpbtn { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--agent) 45%, transparent); background: color-mix(in srgb, var(--agent) 13%, transparent); color: var(--agent); font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.warpbtn:hover { background: color-mix(in srgb, var(--agent) 22%, transparent); }
+.warpbtn .i { width: 14px; height: 14px; }
+.tools { display: flex; gap: 2px; }
+.eq { position: absolute; right: 3px; top: 4px; display: flex; gap: 1px; align-items: flex-end; height: 8px; }
+.eq i { width: 2px; background: var(--accent); border-radius: 1px; animation: eq .9s ease-in-out infinite; }
+.eq i:nth-child(2) { animation-delay: -.3s; } .eq i:nth-child(3) { animation-delay: -.6s; }
+
+.appbar { display: flex; align-items: center; gap: 4px; padding: 6px 10px; border-bottom: 1px solid var(--line); min-height: 48px; overflow: hidden; }
+.app { flex: none; display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 10px 0 5px; border-radius: 8px; border: 1px solid transparent; background: none; cursor: pointer; font-size: 12.5px; font-weight: 500; }
+.app:hover { background: var(--raise); }
+.app[aria-pressed="true"] { background: var(--raise-2); border-color: var(--line); }
+.app.ic { padding: 0 5px; }
+.app .ai { width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; font-size: 10px; font-weight: 700; color: var(--c); background: color-mix(in srgb, var(--c) 18%, transparent); }
+.app .i.mini { width: 13px; height: 13px; color: var(--warn); }
+.more { flex: none; width: 24px; height: 28px; display: grid; place-items: center; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }
+.more:hover { background: var(--raise); color: var(--fg); }
+.grp { flex: none; display: flex; align-items: center; gap: 2px; padding: 2px 4px 2px 2px; border-radius: 10px; border: 1px dashed color-mix(in srgb, var(--c) 55%, transparent); }
+.grp-l { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 6px 0 8px; border: 0; border-radius: 7px; background: none; cursor: pointer; font-size: 12px; font-weight: 600; }
+.grp-l:hover { background: var(--raise); }
+.grp-l .i { width: 13px; height: 13px; color: var(--muted); }
+.tag { font-size: 9.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--c); padding: 1px 5px; border-radius: 4px; background: color-mix(in srgb, var(--c) 15%, transparent); }
+.vdiv { flex: none; width: 1px; height: 22px; background: var(--line); margin: 0 6px; }
+.agentbar { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--muted); padding-left: 4px; }
+.agentbar b { color: var(--agent); }
+.agentbar .i { color: var(--agent); }
+
+.tabs { display: flex; align-items: flex-end; gap: 3px; padding: 6px 10px 0; border-bottom: 1px solid var(--line); min-height: 41px; overflow: hidden; }
+.tab { position: relative; flex: 0 1 220px; min-width: 0; display: flex; align-items: center; height: 34px; padding-right: 4px; border-radius: 8px 8px 0 0; border: 1px solid transparent; border-bottom: 0; color: var(--muted); }
+.tab:hover { background: var(--raise); }
+.tab.on { background: var(--web); color: var(--web-fg); border-color: var(--line); margin-bottom: -1px; height: 35px; }
+.tab-main { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 7px; padding: 0 4px 0 10px; border: 0; background: none; cursor: pointer; font-size: 12.5px; font-weight: 500; text-align: left; }
+.tt { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fav { flex: none; width: 14px; height: 14px; border-radius: 4px; background: var(--c); opacity: .85; }
+.st { flex: none; display: grid; place-items: center; color: var(--muted); }
+.st .i { width: 13px; height: 13px; }
+.st.sun { color: var(--warn); } .st.spk { color: var(--accent); }
+.tab-b { flex: none; width: 22px; height: 22px; display: none; place-items: center; border: 0; border-radius: 5px; background: none; color: var(--muted); cursor: pointer; }
+.tab-b .i { width: 14px; height: 14px; }
+.tab-b.w { color: var(--agent); }
+.tab-b:hover { background: var(--raise-2); color: var(--fg); }
+.tab:hover .tab-b, .tab.on .tab-b, .tab:focus-within .tab-b { display: grid; }
+.tab.sleep .tab-main { opacity: .5; }
+.tab.ghost { border: 1px dashed color-mix(in srgb, var(--agent) 60%, transparent); border-bottom: 0; color: var(--agent); }
+.tab.ghost.on { background: color-mix(in srgb, var(--agent) 10%, var(--web)); }
+.gdot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--agent); }
+.gdot.live { animation: pulse 1.4s ease-in-out infinite; }
+.newtab { flex: none; align-self: center; width: 28px; height: 28px; margin-left: 2px; display: grid; place-items: center; border: 0; border-radius: 7px; background: none; color: var(--muted); cursor: pointer; }
+.newtab:hover { background: var(--raise); color: var(--fg); }
+
+/* ---------- stage ---------- */
+.stagewrap { flex: 1; min-height: 0; position: relative; display: grid; grid-template-columns: minmax(0, 1fr); }
+.stagewrap.docked { grid-template-columns: minmax(0, 1fr) 360px; }
+.cell { position: relative; min-height: 0; min-width: 0; }
+.stage { position: absolute; inset: 0; overflow: auto; background: var(--web); color: var(--web-fg); }
+.stage.agentbg { background: var(--rail); color: var(--fg); }
+.band { position: absolute; inset: 0; pointer-events: none; box-shadow: inset 0 0 0 2px var(--c), inset 4px 0 0 0 var(--c); z-index: 2; }
+
+.wp { padding: 20px 26px 32px; display: flex; flex-direction: column; gap: 14px; }
+.wp-top { display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 600; padding-bottom: 12px; border-bottom: 1px solid var(--web-line); }
+.wp-logo { width: 20px; height: 20px; border-radius: 5px; background: var(--c); }
+.wp-crumb { color: var(--web-muted); font-weight: 400; }
+.wp h2 { margin: 0; font-size: 21px; line-height: 1.2; font-weight: 650; letter-spacing: -.01em; }
+.wp p { margin: 0; color: var(--web-muted); max-width: 70ch; }
+.btnrow { display: flex; flex-wrap: wrap; gap: 8px; }
+.fbtn { font-size: 12px; padding: 5px 11px; border-radius: 6px; border: 1px solid var(--web-line); background: var(--web-raise); }
+.tbl { overflow-x: auto; }
+.wp table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.wp th { text-align: left; font-weight: 500; color: var(--web-muted); padding: 8px 10px; border-bottom: 1px solid var(--web-line); white-space: nowrap; }
+.wp td { padding: 10px; border-bottom: 1px solid var(--web-line); white-space: nowrap; }
+.pill { display: inline-block; font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
+.pill.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.pill.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 16%, transparent); }
+.pill.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, transparent); }
+.pill.mute { color: var(--web-muted); background: color-mix(in srgb, var(--web-muted) 14%, transparent); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.tile { border: 1px solid var(--web-line); border-radius: 10px; padding: 12px 14px; background: var(--web-raise); display: flex; flex-direction: column; gap: 4px; }
+.tile span { font-size: 12px; color: var(--web-muted); }
+.tile b { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.video { position: relative; width: 100%; max-width: 680px; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; display: grid; place-items: center; color: var(--vid-fg); background: radial-gradient(circle at 30% 30%, color-mix(in srgb, var(--c-personal) 40%, var(--vid-a)), var(--vid-a) 45%, var(--vid-b)); }
+.video .bigplay { width: 64px; height: 64px; border-radius: 50%; border: 0; display: grid; place-items: center; background: rgba(255, 255, 255, .14); color: var(--vid-fg); cursor: pointer; }
+.video .bigplay .i { width: 28px; height: 28px; }
+.video .live { position: absolute; left: 14px; bottom: 12px; font-size: 11px; font-weight: 700; letter-spacing: .08em; padding: 2px 7px; border-radius: 4px; background: var(--bad); color: var(--vid-fg); }
+.uplist { display: flex; flex-direction: column; gap: 8px; max-width: 680px; }
+.uplist div { display: flex; gap: 12px; align-items: center; font-size: 13px; }
+.uplist i { width: 96px; height: 54px; border-radius: 8px; flex: none; background: linear-gradient(135deg, var(--p1), var(--p2)); }
+.pins { columns: 4 150px; column-gap: 12px; }
+.pin { break-inside: avoid; margin-bottom: 12px; border-radius: 14px; height: var(--h); background: linear-gradient(160deg, var(--p1), var(--p2)); opacity: .85; }
+.thread { display: flex; flex-direction: column; gap: 10px; max-width: 720px; }
+.msg { border: 1px solid var(--web-line); border-radius: 10px; padding: 10px 12px; background: var(--web-raise); font-size: 13px; }
+.msg b { display: block; font-size: 12px; margin-bottom: 2px; }
+.msg.me { background: color-mix(in srgb, var(--c) 10%, var(--web)); border-color: color-mix(in srgb, var(--c) 30%, transparent); }
+.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; max-width: 70ch; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; font-size: 13px; }
+.kv span { color: var(--web-muted); }
+.res { display: flex; flex-direction: column; gap: 14px; max-width: 70ch; }
+.res a { color: var(--accent); font-weight: 600; text-decoration: none; }
+.res small { display: block; font-family: var(--font-mono); color: var(--web-muted); font-size: 11.5px; }
+.notes { width: 100%; min-height: 160px; resize: vertical; border: 1px solid var(--web-line); border-radius: 8px; padding: 10px; background: var(--web-raise); color: var(--web-fg); font: 13px/1.5 var(--font-ui); }
+.searchbox { display: flex; align-items: center; gap: 10px; max-width: 560px; height: 40px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--web-line); background: var(--web-raise); color: var(--web-muted); }
+
+.emptyst { max-width: 520px; margin: 70px auto; padding: 0 20px; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; }
+.emptyst h2 { margin: 6px 0 0; font-size: 19px; }
+.emptyst p { margin: 0; color: var(--web-muted); }
+
+/* agent space */
+.ag { padding: 22px 26px 32px; display: flex; flex-direction: column; gap: 22px; }
+.ag-h { display: flex; align-items: center; gap: 14px; }
+.ag-h h2 { margin: 0; font-size: 20px; }
+.ag-h p { margin: 2px 0 0; color: var(--muted); }
+.ag h3 { margin: 0 0 10px; font-size: 11px; font-weight: 600; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); display: flex; gap: 8px; align-items: center; }
+.ag h3 span { color: var(--fg); background: var(--raise-2); border-radius: 999px; padding: 0 7px; letter-spacing: 0; }
+.ag .empty { margin: 0; color: var(--muted); max-width: 64ch; padding: 16px; border: 1px dashed var(--line); border-radius: 10px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 14px; }
+.card { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--chrome); display: flex; flex-direction: column; }
+.thumb { position: relative; height: 150px; overflow: hidden; background: var(--web); color: var(--web-fg); border-bottom: 1px solid var(--line); }
+.thumb.big { width: 380px; max-width: 100%; height: 240px; border: 1px solid var(--line); border-radius: 12px; flex: none; }
+.thumb-in { width: 860px; transform: scale(.33); transform-origin: 0 0; pointer-events: none; }
+.thumb.big .thumb-in { transform: scale(.44); }
+.card-b { padding: 11px 12px 12px; display: flex; flex-direction: column; gap: 8px; }
+.card-t { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; font-size: 13px; }
+.status { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
+.status .i { width: 14px; height: 14px; }
+.status.done { color: var(--warn); }
+.spin { flex: none; width: 12px; height: 12px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--agent) 30%, transparent); border-top-color: var(--agent); animation: spin .9s linear infinite; }
+.card-a { display: flex; gap: 8px; flex-wrap: wrap; }
+.btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px; border-radius: 7px; border: 1px solid var(--line); background: var(--raise-2); cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--fg); }
+.btn:hover { border-color: var(--muted); }
+.btn .i { width: 14px; height: 14px; }
+.btn.agent { background: color-mix(in srgb, var(--agent) 18%, transparent); border-color: color-mix(in srgb, var(--agent) 45%, transparent); color: var(--agent); }
+.btn.ghost { background: none; }
+.btn.sm { height: 24px; font-size: 12px; padding: 0 9px; }
+.watchbar { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 9px 14px 9px 16px; font-size: 12.5px; color: var(--fg); background: color-mix(in srgb, var(--agent) 14%, var(--chrome)); border-bottom: 1px solid color-mix(in srgb, var(--agent) 35%, transparent); }
+.watchbar .i { width: 15px; height: 15px; color: var(--agent); }
+.watchbar .vo { font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.grow { flex: 1; }
+.locked { cursor: not-allowed; }
+.locked > * { pointer-events: none; }
+.wa { padding: 32px 30px; display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; }
+.wa-t { flex: 1; min-width: 260px; display: flex; flex-direction: column; gap: 10px; }
+.wa-t h2 { margin: 0; font-size: 20px; }
+.wa-t p { margin: 0; color: var(--web-muted); max-width: 56ch; }
+.eyebrow { font-size: 11px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--agent); }
+
+/* ---------- companion ---------- */
+.crail { background: var(--rail); border-left: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 0; }
+.cr-l { writing-mode: vertical-rl; transform: rotate(180deg); font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin-bottom: 4px; }
+.cb { position: relative; width: 36px; height: 36px; border-radius: 10px; border: 0; display: grid; place-items: center; cursor: pointer; font-size: 11px; font-weight: 700; color: var(--c); background: color-mix(in srgb, var(--c) 16%, transparent); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--c) 45%, transparent); }
+.cb[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--c), 0 0 0 3px color-mix(in srgb, var(--c) 25%, transparent); }
+.comp { position: absolute; top: 10px; right: 10px; bottom: 10px; width: 360px; z-index: 6; display: flex; flex-direction: column; overflow: hidden; background: var(--chrome); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); animation: fly .18s ease-out; }
+.stagewrap.docked .comp { position: relative; inset: auto; width: auto; border-radius: 0; border-width: 0 0 0 1px; box-shadow: none; animation: none; }
+.comp-h { display: flex; align-items: center; gap: 8px; padding: 9px 8px 9px 12px; border-bottom: 1px solid var(--line); }
+.comp-t { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; font-size: 13px; }
+.comp .cell { flex: 1; }
+
+/* ---------- popovers & toast ---------- */
+.pop { position: absolute; z-index: 20; width: 290px; padding: 6px; background: var(--chrome); border: 1px solid var(--line); border-radius: 11px; box-shadow: var(--shadow); animation: pop .12s ease-out; }
+.pop.wide { width: 340px; }
+.mi { width: 100%; display: flex; align-items: center; gap: 9px; padding: 7px 9px; border: 0; border-radius: 7px; background: none; cursor: pointer; text-align: left; font-size: 13px; }
+.mi:hover { background: var(--raise-2); }
+.mi .i { width: 15px; height: 15px; color: var(--muted); }
+.mi.w .i, .mi.w { color: var(--agent); }
+.mi small { margin-left: auto; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+.rd { flex: none; width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid var(--muted); display: grid; place-items: center; }
+.mi[aria-checked="true"] .rd { border-color: var(--accent); }
+.mi[aria-checked="true"] .rd::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.mh { padding: 9px 9px 4px; font-size: 10.5px; font-weight: 600; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); }
+.mnote { margin: 4px 9px 6px; font-size: 12px; color: var(--muted); line-height: 1.4; }
+.mnote code { font-family: var(--font-mono); font-size: 11.5px; color: var(--fg); }
+.pop hr { border: 0; border-top: 1px solid var(--line); margin: 5px 2px; }
+.np { display: flex; gap: 12px; align-items: center; padding: 4px 9px 8px; }
+.art { width: 52px; height: 52px; border-radius: 9px; flex: none; background: radial-gradient(circle at 30% 30%, var(--c-personal), var(--vid-a) 70%); }
+.np-t { min-width: 0; display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+.np-t b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.np-t span { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--c); flex: none; }
+.ctl { display: flex; align-items: center; gap: 2px; padding: 0 5px 6px; }
+.ctl .big { width: 36px; height: 36px; border-radius: 50%; background: var(--raise-2); color: var(--fg); }
+.vol { display: flex; align-items: center; gap: 4px; padding: 0 5px 2px; }
+.vol input { flex: 1; min-width: 0; accent-color: var(--accent); }
+.vol output { width: 52px; text-align: right; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ext { display: flex; align-items: center; gap: 10px; padding: 7px 9px; }
+.ext .ai { width: 28px; height: 28px; border-radius: 7px; flex: none; display: grid; place-items: center; font-size: 10px; font-weight: 700; color: var(--c); background: color-mix(in srgb, var(--c) 18%, transparent); }
+.ext-t { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 13px; }
+.ext-t small { font-size: 11.5px; color: var(--muted); }
+.sw { flex: none; width: 34px; height: 20px; border-radius: 999px; border: 0; background: var(--raise-2); position: relative; cursor: pointer; box-shadow: inset 0 0 0 1px var(--line); }
+.sw::after { content: ""; position: absolute; left: 3px; top: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--muted); transition: transform .15s; }
+.sw[aria-checked="true"] { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+.sw[aria-checked="true"]::after { transform: translateX(14px); background: var(--accent); }
+.sw:disabled { opacity: .4; cursor: default; }
+.qs { display: flex; align-items: center; gap: 8px; margin: 2px 2px 6px; padding: 0 10px; height: 36px; border-radius: 8px; border: 1px solid var(--line); background: var(--rail); }
+.qs input { flex: 1; min-width: 0; border: 0; background: none; color: var(--fg); font: 13px var(--font-ui); outline: none; }
+.qs .i { color: var(--muted); }
+.qr { max-height: 280px; overflow: auto; }
+.dl { display: flex; flex-direction: column; gap: 1px; padding: 6px 9px; font-size: 13px; }
+.dl small { font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+.toast { position: absolute; left: 50%; bottom: 18px; z-index: 30; transform: translateX(-50%); max-width: 70%; padding: 9px 15px; border-radius: 9px; background: var(--toast-bg); color: var(--toast-fg); font-size: 13px; font-weight: 500; box-shadow: var(--shadow); }
+.olrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 6px; padding: 8px 10px; border: 1px solid var(--web-line); border-radius: 8px; background: var(--web-raise); }
+.oll { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 12.5px; font-weight: 600; color: var(--accent); }
+.oll small { font: 400 11px var(--font-mono); color: var(--web-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.olbtn { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600; color: var(--sc); background: color-mix(in srgb, var(--sc) 14%, transparent); border: 1px solid color-mix(in srgb, var(--sc) 45%, transparent); }
+.olbtn .i { width: 14px; height: 14px; }
+.recpill { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 26px; margin-right: 4px; padding: 0 10px; border-radius: 999px; border: 0; cursor: pointer; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--bad); background: color-mix(in srgb, var(--bad) 16%, transparent); }
+.recpill .i { width: 10px; height: 10px; animation: pulse 1.2s ease-in-out infinite; }
+.win.recwin .rail .sp:not([aria-current="true"]) .nm { filter: blur(5px); }
+.mi:disabled { opacity: .45; cursor: default; }
+.mi[role="menuitemcheckbox"] .rd { border-radius: 4px; }
+.flash { position: absolute; inset: 0; z-index: 4; background: var(--web-fg); pointer-events: none; opacity: 0; }
+.fly { position: absolute; z-index: 25; border-radius: 8px; background: color-mix(in srgb, var(--agent) 35%, transparent); border: 1.5px solid var(--agent); pointer-events: none; }
+
+.legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 18px 28px; padding-top: 6px; }
+.legend h3 { margin: 0 0 4px; font-size: 13.5px; font-weight: 650; }
+.legend p { margin: 0; color: var(--muted); font-size: 13px; }
+
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes eq { 0%, 100% { height: 2px; } 50% { height: 8px; } }
+@keyframes pulse { 50% { opacity: .35; } }
+@keyframes fly { from { transform: translateX(24px); opacity: 0; } }
+@keyframes pop { from { transform: translateY(-4px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+</style>
+
+<div class="wrap">
+  <!-- This page is the first design, from before the app existed, and is kept as it was. The note
+       below says so to anyone who opens it, and lists where the app has since moved on. -->
+  <aside class="earlier" role="note" aria-label="This is the earlier design">
+    <b>This is the earlier design, kept for reference.</b>
+    It shows how Bulkhead is laid out and what each part is for, and that still holds. The look has moved on in the app since:
+    a space's tile is a light square with a ring in its colour, not a filled one; the side bar and the frame around the page take a quiet tone of the space's colour, not the colour itself;
+    apps on the app bar are icons with their names in a tooltip; a template group has a small mark, not the word; app groups sit in a faint outline;
+    and nothing can be dragged out of place until <i>Rearrange</i> is chosen. The companion panel sits beside the page, not over it. For the app as it is, see <code>app/README.md</code>.
+  </aside>
+  <header class="intro">
+    <div>
+      <h1>Bulkhead <span>layout mockup</span></h1>
+      <p>Spaces on the left, apps and tabs on top, the companion panel on the right, and an agent space you can warp tabs into. Every space is its own identity. Contoso, Fabrikam and Northwind are example clients.</p>
+    </div>
+    <div class="try" aria-label="Things to try">
+      <span>Switch the rail to <b>tiles</b> (top left)</span>
+      <span><b>Warp</b> the Entra tab to the agent</span>
+      <span>In Northwind, open <b>Runbooks</b> → <b>Open in Northwind</b></span>
+      <span>Pause music in the <b>media hub</b></span>
+      <span><b>Capture</b> a screenshot or recording</span>
+      <span><b>Right-click</b> a tab or app</span>
+      <span>Open <b>Azure</b> in Northwind</span>
+      <span><b>⌘K</b> quick switcher</span>
+    </div>
+  </header>
+
+  <div class="scroller">
+    <div class="win" id="win">
+      <aside class="rail" id="rail" aria-label="Spaces"></aside>
+      <div class="main">
+        <div class="addr" id="addr"></div>
+        <div class="appbar" id="appbar"></div>
+        <div class="tabs" id="tabs" role="tablist" aria-label="Tabs"></div>
+        <div class="stagewrap" id="stagewrap"></div>
+      </div>
+      <nav class="crail" id="crail" aria-label="Companion groups"></nav>
+      <div id="pops"></div>
+      <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+    </div>
+  </div>
+
+  <section class="legend" aria-label="Concepts">
+    <div><h3>Space</h3><p>One identity, with its own cookies, storage and cache. Usually one per client. Nothing crosses between spaces.</p></div>
+    <div><h3>App: Return or Follow</h3><p>A promoted page on the app bar. Return reopens at the page you marked. Follow reopens where you left off.</p></div>
+    <div><h3>Template group</h3><p>A golden image: defined once and kept identical in every space it's placed in. Only the identity and tenant variables differ.</p></div>
+    <div><h3>Companion group</h3><p>Lives in its own space and shows on the right over any space. Same screen, separate session.</p></div>
+    <div><h3>Warp</h3><p>Moves a signed-in tab into the agent's view and control. Pull back returns it. The session never changes owner.</p></div>
+    <div><h3>Sleep policy</h3><p>Always awake, Standard, Aggressive or Ephemeral, set per space, app, site or tab. Pages playing audio never sleep.</p></div>
+  </section>
+</div>
+
+<script>
+(() => {
+const P = {
+  back: '<path d="M15 6l-6 6 6 6"/>',
+  fwd: '<path d="M9 6l6 6-6 6"/>',
+  reload: '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/>',
+  home: '<path d="M4.5 11 12 4.5l7.5 6.5"/><path d="M6.5 9.5V19h11V9.5"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>',
+  dl: '<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/>',
+  ext: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/><path d="M16.5 4.5v6M13.5 7.5h6"/>',
+  spk: '<path d="M4 10v4h3.5L12 18V6L7.5 10H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6"/><path d="M18 6.5a8 8 0 0 1 0 11"/>',
+  spkoff: '<path d="M4 10v4h3.5L12 18V6L7.5 10H4z"/><path d="m16 9.5 5 5M21 9.5l-5 5"/>',
+  gear: '<circle cx="12" cy="12" r="3.2"/><path d="M12 3.5v2.6M12 17.9v2.6M3.5 12h2.6M17.9 12h2.6M6 6l1.8 1.8M16.2 16.2 18 18M6 18l1.8-1.8M16.2 7.8 18 6"/>',
+  moon: '<path d="M18.5 14.5A7 7 0 0 1 9.5 5.5a7 7 0 1 0 9 9z"/>',
+  sun: '<circle cx="12" cy="12" r="3.6"/><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M5.6 18.4l1.6-1.6M16.8 7.2l1.6-1.6"/>',
+  warp: '<path d="M4 12h10"/><path d="m10 7.5 4.5 4.5-4.5 4.5"/><path d="M18.5 5v14"/>',
+  pull: '<path d="M20 12H10"/><path d="M14 7.5 9.5 12l4.5 4.5"/><path d="M5.5 5v14"/>',
+  pin: '<path d="M9 4h6l-1 5.5 3 3H7l3-3L9 4z"/><path d="M12 12.5V20"/>',
+  x: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
+  dots: '<circle cx="6" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.3" fill="currentColor" stroke="none"/>',
+  chev: '<path d="m7 10 5 5 5-5"/>',
+  rows: '<path d="M5 7h14M5 12h14M5 17h14"/>',
+  tiles: '<rect x="4.5" y="4.5" width="6" height="6" rx="1"/><rect x="13.5" y="4.5" width="6" height="6" rx="1"/><rect x="4.5" y="13.5" width="6" height="6" rx="1"/><rect x="13.5" y="13.5" width="6" height="6" rx="1"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  minus: '<path d="M5 12h14"/>',
+  play: '<path d="M8 5.5v13l10.5-6.5z" fill="currentColor" stroke="none"/>',
+  pause: '<rect x="6.5" y="5.5" width="3.8" height="13" rx="1" fill="currentColor" stroke="none"/><rect x="13.7" y="5.5" width="3.8" height="13" rx="1" fill="currentColor" stroke="none"/>',
+  prev: '<path d="M18 6v12l-9-6z" fill="currentColor" stroke="none"/><path d="M6.5 6v12"/>',
+  next: '<path d="M6 6v12l9-6z" fill="currentColor" stroke="none"/><path d="M17.5 6v12"/>',
+  stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="1.5" fill="currentColor" stroke="none"/>',
+  mask: '<path d="M3.5 11h17"/><path d="m6.5 11 1.8-5h7.4l1.8 5"/><circle cx="8" cy="15.5" r="2.5"/><circle cx="16" cy="15.5" r="2.5"/><path d="M10.5 15.5h3"/>',
+  spark: '<path d="M12 3.5l1.7 5.3 5.3 1.7-5.3 1.7L12 17.5l-1.7-5.3L5 10.5l5.3-1.7z"/><path d="M18.5 16v4M16.5 18h4"/>',
+  hand: '<path d="M8 12V6.5a1.5 1.5 0 0 1 3 0V11"/><path d="M11 10.5V5a1.5 1.5 0 0 1 3 0v5.5"/><path d="M14 10.5V6.5a1.5 1.5 0 0 1 3 0V14a6 6 0 0 1-6 6h-.5a6 6 0 0 1-4.6-2.2L4 15.2a1.5 1.5 0 0 1 2.3-2L8 15"/>',
+  eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>',
+  star: '<path d="M12 4l2.3 4.8 5.2.7-3.8 3.6.9 5.2L12 15.8l-4.6 2.5.9-5.2-3.8-3.6 5.2-.7z"/>',
+  cam: '<rect x="3.5" y="7" width="17" height="12" rx="2.5"/><path d="M8.5 7l1.5-2.5h4L15.5 7"/><circle cx="12" cy="13" r="3.2"/>',
+  rec: '<circle cx="12" cy="12" r="5.5" fill="currentColor" stroke="none"/>',
+  left: '<path d="M20 12H6"/><path d="m11 6.5-5.5 5.5 5.5 5.5"/>',
+  mic: '<rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v2.5"/>',
+  shot: '<path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/>',
+};
+const svg = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[n]}</svg>`;
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const $ = (s, r = document) => r.querySelector(s);
+
+const LIFE = { awake: 'Always awake', standard: 'Standard', aggressive: 'Aggressive', ephemeral: 'Ephemeral' };
+const LIFE_NOTE = { awake: 'never sleeps', standard: 'freeze 10m · sleep 60m', aggressive: 'freeze 1m · sleep 5m', ephemeral: 'closes after 15m unseen' };
+
+const TPL = {
+  m365: { name: 'M365 Admin', apps: [
+    { id: 'adm', name: 'Admin center', ab: 'A', host: 'admin.microsoft.com/#/homepage', page: 'admin', mode: 'return' },
+    { id: 'entra', name: 'Entra', ab: 'En', host: 'entra.microsoft.com/#view/Users', page: 'users', mode: 'follow' },
+    { id: 'intune', name: 'Intune', ab: 'In', host: 'intune.microsoft.com/#view/Devices', page: 'devices', mode: 'follow' },
+    { id: 'exch', name: 'Exchange', ab: 'Ex', host: 'admin.exchange.microsoft.com/#/mailboxes', page: 'mailboxes', mode: 'follow' },
+    { id: 'azure', name: 'Azure', ab: 'Az', host: 'portal.azure.com/#@{{tenant.domain}}/', page: 'azure', mode: 'return' },
+  ] },
+};
+
+const SP = {
+  agent: { id: 'agent', name: 'Claude', color: '--c-agent', tabs: [
+    { id: 'a1', title: 'Service health · vendor status', host: 'status.example.net', page: 'status', life: 'standard' },
+  ] },
+  enuclea: { id: 'enuclea', name: 'Internal Ops', ab: 'E', color: '--c-enuclea', ident: 'enuclea.com', dom: 'enuclea.com', folder: '~/Downloads/Ops',
+    apps: [
+      { id: 'mail', name: 'Mail', ab: 'M', host: 'outlook.office.com/mail/inbox', page: 'mail', mode: 'follow', life: 'standard' },
+      { id: 'tix', name: 'Tickets', ab: 'T', host: 'psa.example.com/tickets', page: 'ticketlist', mode: 'follow', life: 'standard' },
+      { id: 'rmm', name: 'RMM', ab: 'R', host: 'rmm.example.com/devices', page: 'rmm', mode: 'return', life: 'standard' },
+    ],
+    tabs: [
+      { id: 't1', title: '#48213 · Contoso MFA lockout', host: 'psa.example.com/tickets/48213', page: 'ticket', life: 'standard' },
+      { id: 't2', title: 'Runbook · Reset MFA', host: 'docs.example.com/runbooks/mfa-reset', page: 'doc', life: 'standard' },
+    ] },
+  personal: { id: 'personal', name: 'Personal', ab: 'P', color: '--c-personal', ident: 'personal', folder: '~/Downloads',
+    apps: [
+      { id: 'yt', name: 'YouTube', ab: 'Y', host: 'youtube.com/watch?v=deep-work-live', page: 'video', mode: 'follow', life: 'awake' },
+      { id: 'cal', name: 'Calendar', ab: 'C', host: 'calendar.example.com/week', page: 'home', mode: 'follow', life: 'standard' },
+    ],
+    tabs: [
+      { id: 't3', title: 'Workshop ideas · Pinterest', host: 'pinterest.com/search/pins/?q=workshop', page: 'pins', life: 'ephemeral', rule: 'pinterest.com', ttl: 11 },
+      { id: 't4', title: 'Sourdough starter guide', host: 'recipes.example.org/sourdough', page: 'home', life: 'aggressive', sleeping: true },
+    ] },
+  contoso: { id: 'contoso', name: 'Contoso', ab: 'C', color: '--c-contoso', ident: 'contoso.onmicrosoft.com', dom: 'contoso.com', tpl: ['m365'], folder: '~/Downloads/Clients/Contoso',
+    apps: [
+      { id: 'fw', name: 'Firewall', ab: 'F', host: 'fw.contoso.example/dashboard', page: 'firewall', mode: 'return', life: 'standard' },
+      { id: 'wiki', name: 'IT wiki', ab: 'W', host: 'contoso.sharepoint.com/sites/it', page: 'home', mode: 'follow', life: 'standard' },
+    ],
+    tabs: [
+      { id: 't5', title: 'Users · Entra admin center', host: 'entra.microsoft.com/#view/Users', page: 'users', life: 'aggressive' },
+      { id: 't6', title: 'Mailboxes · Exchange admin', host: 'admin.exchange.microsoft.com/#/mailboxes', page: 'mailboxes', life: 'aggressive' },
+      { id: 't7', title: 'VPN tunnels · Firewall', host: 'fw.contoso.example/vpn', page: 'firewall', life: 'aggressive', sleeping: true },
+    ] },
+  fabrikam: { id: 'fabrikam', name: 'Fabrikam', ab: 'F', color: '--c-fabrikam', ident: 'fabrikam.onmicrosoft.com', dom: 'fabrikam.com', tpl: ['m365'], folder: '~/Downloads/Clients/Fabrikam',
+    apps: [ { id: 'vend', name: 'Vendor portal', ab: 'V', host: 'partners.vendor.example/fabrikam', page: 'home', mode: 'follow', life: 'standard' } ],
+    tabs: [ { id: 't8', title: 'Billing · Admin center', host: 'admin.microsoft.com/#/billoverview', page: 'admin', life: 'aggressive', sleeping: true } ] },
+  northwind: { id: 'northwind', name: 'Northwind', ab: 'N', color: '--c-northwind', ident: 'northwind.onmicrosoft.com', dom: 'northwind.com', tpl: ['m365'], folder: '~/Downloads/Clients/Northwind', apps: [], tabs: [] },
+  scratch: { id: 'scratch', name: 'Scratch', ab: 'S', color: '--c-scratch', ident: 'incognito', incognito: true, folder: '~/Downloads/Scratch',
+    apps: [ { id: 'srch', name: 'Search', ab: 'S', host: 'search.example.com', page: 'search', mode: 'return', life: 'ephemeral' } ],
+    tabs: [ { id: 't9', title: 'intune enrollment error 0x80180014', host: 'search.example.com/?q=0x80180014', page: 'search', life: 'ephemeral', ttl: 4 } ] },
+};
+const RAIL = [
+  { g: 'Internal', ids: ['enuclea', 'personal'] },
+  { sep: true },
+  { g: 'Clients', ids: ['contoso', 'fabrikam', 'northwind'] },
+  { sep: true },
+  { ids: ['scratch'] },
+];
+const COMP = [
+  { id: 'ai', name: 'Enuclea AI', ab: 'AI', owner: 'enuclea', page: 'chat' },
+  { id: 'run', name: 'Runbooks', ab: 'R', owner: 'enuclea', page: 'onboard' },
+  { id: 'ctix', name: 'Tickets', ab: 'T', owner: 'enuclea', page: 'ticketlist' },
+  { id: 'notes', name: 'Scratch notes', ab: 'N', owner: 'scratch', page: 'notes' },
+];
+const EXT = [
+  { id: '1p', name: '1Password', ab: '1P', color: '--c-enuclea', kind: 'carry', off: {} },
+  { id: 'ub', name: 'uBlock Origin Lite', ab: 'uB', color: '--c-fabrikam', kind: 'carry', off: { contoso: true } },
+  { id: 'fv', name: 'Fabrikam Vendor Helper', ab: 'FV', color: '--c-fabrikam', kind: 'local', only: 'fabrikam', off: {} },
+];
+const TRACKS = ['Lo-fi beats for deep work', 'Rainy-day jazz for focus', 'Synthwave for late-night tickets'];
+
+const st = {
+  space: 'contoso',
+  sel: { enuclea: { k: 'tab', id: 't1' }, personal: { k: 'app', id: 'yt' }, contoso: { k: 'tab', id: 't5' }, fabrikam: { k: 'app', id: 'vend' }, northwind: null, scratch: { k: 'tab', id: 't9' } },
+  comp: null, pinned: false, pop: null, menu: null,
+  playing: true, stopped: false, track: 0, vol: 70, volMuted: false, muted: {},
+  collapsed: {}, watch: null, q: '', rail: 'list',
+  rec: null, mic: true, shots: 0,
+};
+const OPEN_LEFT = {
+  gdap: { title: 'Approve partner relationship', host: 'admin.microsoft.com/AdminPortal/Home#/partners/invitation/granularAdminRelationships/7f3e…', page: 'gdap' },
+  secdef: { title: 'Security defaults · Entra', host: 'entra.microsoft.com/#view/Microsoft_AAD_IAM/TenantOverview.ReactView', page: 'admin' },
+  enroll: { title: 'Enrollment restrictions · Intune', host: 'intune.microsoft.com/#view/Microsoft_Intune_DeviceSettings/EnrollmentRestrictions', page: 'devices' },
+};
+const WARPS = [
+  { space: 'contoso', id: 't6', step: 2, controller: 'agent', done: false,
+    steps: ['Queued', 'Reading mailboxes', 'Checking forwarding rules on 214 mailboxes', 'Found 2 external forwards', 'Done · ready for your review'] },
+];
+SP.contoso.tabs.find(t => t.id === 't6').warped = true;
+
+const tabOf = (sid, id) => SP[sid].tabs.find(t => t.id === id);
+const warpOf = (sid, id) => WARPS.find(w => w.space === sid && w.id === id);
+const short = s => s.split(' · ')[0];
+const colorOf = sid => `var(${SP[sid].color})`;
+const subst = (h, sid) => h.replace('{{tenant.domain}}', SP[sid].ident || '');
+function itemOf(sid, sel) {
+  if (!sel) return null;
+  if (sel.k === 'tab') return tabOf(sid, sel.id);
+  if (sel.k === 'app') return SP[sid].apps.find(a => a.id === sel.id);
+  if (sel.k === 'tpl') { const [t, a] = sel.id.split(':'); return TPL[t].apps.find(x => x.id === a); }
+  return null;
+}
+const ytPlaying = () => st.playing;
+function agentStatus() {
+  const open = WARPS.filter(w => !w.done);
+  const done = WARPS.filter(w => w.done);
+  if (done.length) return { k: 'needs', label: `Needs you · ${done.length} ready` };
+  if (open.some(w => w.controller === 'agent')) return { k: 'work', label: `Working · ${open.length} tab${open.length > 1 ? 's' : ''}` };
+  if (open.length) return { k: 'paused', label: 'Paused · you have control' };
+  return { k: 'idle', label: 'Idle' };
+}
+
+/* ---------- web pages (fake content) ---------- */
+function page(kind, sid) {
+  const sp = SP[sid];
+  const dom = sp.dom || 'example.com';
+  const c = colorOf(sid);
+  const top = (site, crumb) => `<div class="wp-top"><span class="wp-logo" style="--c:${c}"></span><span>${site}</span><span class="wp-crumb">${crumb}</span></div>`;
+  const table = (heads, rows) => `<div class="tbl"><table><thead><tr>${heads.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(x => `<td>${x}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+  const pill = (k, t) => `<span class="pill ${k}">${t}</span>`;
+  switch (kind) {
+    case 'users': return `<div class="wp">${top('Entra admin center', `${sp.name} · Users`)}<h2>All users</h2>
+      <div class="btnrow"><span class="fbtn">New user</span><span class="fbtn">Reset password</span><span class="fbtn">Revoke sessions</span><span class="fbtn">Per-user MFA</span></div>
+      ${table(['Display name', 'User principal name', 'MFA', 'Last sign-in'], [
+        ['Jordan Doe', `<span class="mono">jdoe@${dom}</span>`, pill('ok', 'Registered'), 'Today 08:12'],
+        ['Priya Nair', `<span class="mono">pnair@${dom}</span>`, pill('ok', 'Registered'), 'Yesterday'],
+        ['Sam Okafor', `<span class="mono">sokafor@${dom}</span>`, pill('warn', 'Not registered'), '3 days ago'],
+        ['Lena Fischer', `<span class="mono">lfischer@${dom}</span>`, pill('ok', 'Registered'), 'Today 07:55'],
+        ['Marco Ruiz', `<span class="mono">mruiz@${dom}</span>`, pill('mute', 'Disabled'), '41 days ago']])}</div>`;
+    case 'mailboxes': return `<div class="wp">${top('Exchange admin center', `${sp.name} · Mailboxes`)}<h2>Mailboxes</h2>
+      ${table(['Display name', 'Email address', 'Type', 'Forwarding'], [
+        ['Accounts Payable', `<span class="mono">ap@${dom}</span>`, 'Shared', pill('bad', 'External')],
+        ['Jordan Doe', `<span class="mono">jdoe@${dom}</span>`, 'User', pill('mute', 'None')],
+        ['Front Desk', `<span class="mono">frontdesk@${dom}</span>`, 'Shared', pill('mute', 'None')],
+        ['Priya Nair', `<span class="mono">pnair@${dom}</span>`, 'User', pill('bad', 'External')],
+        ['Scanner', `<span class="mono">scan@${dom}</span>`, 'User', pill('mute', 'None')]])}</div>`;
+    case 'devices': return `<div class="wp">${top('Intune admin center', `${sp.name} · Devices`)}<h2>All devices</h2>
+      ${table(['Device', 'OS', 'Compliance', 'Last check-in'], [
+        ['CON-LT-014', 'Windows 11 24H2', pill('ok', 'Compliant'), '12 min ago'],
+        ['CON-LT-022', 'Windows 11 24H2', pill('bad', 'Not compliant'), '2 days ago'],
+        ['CON-MAC-03', 'macOS 15.4', pill('ok', 'Compliant'), '1 h ago'],
+        ['CON-IPH-11', 'iOS 18.3', pill('ok', 'Compliant'), '3 h ago']])}</div>`;
+    case 'admin': return `<div class="wp">${top('Microsoft 365 admin center', `${sp.name} · Home`)}<h2>${sp.name} home</h2>
+      <div class="tiles"><div class="tile"><span>Business Premium</span><b>42 / 45</b><span>licenses assigned</span></div><div class="tile"><span>Service health</span><b>2</b><span>advisories</span></div><div class="tile"><span>Next invoice</span><b>Dec 14</b><span>monthly commitment</span></div></div>
+      <p>Signed in to ${esc(sp.ident)} in the ${sp.name} space.</p></div>`;
+    case 'azure': return `<div class="wp">${top('Azure portal', `${sp.name} · ${esc(sp.ident)}`)}<h2>Welcome to ${sp.name}'s directory</h2>
+      <p>The template URL <span class="mono">portal.azure.com/#@{{tenant.domain}}/</span> was filled in with this space's variable: <span class="mono">${esc(sp.ident)}</span>.</p>
+      <div class="tiles"><div class="tile"><span>Subscriptions</span><b>3</b></div><div class="tile"><span>Resource groups</span><b>11</b></div><div class="tile"><span>Advisor alerts</span><b>4</b></div></div></div>`;
+    case 'firewall': return `<div class="wp">${top('Firewall', `${sp.name} · VPN`)}<h2>Site-to-site tunnels</h2>
+      ${table(['Tunnel', 'Peer', 'Status', 'Uptime'], [['HQ ↔ Branch 1', '203.0.113.10', pill('ok', 'Up'), '18 d'], ['HQ ↔ Branch 2', '203.0.113.22', pill('ok', 'Up'), '18 d'], ['HQ ↔ Azure', '198.51.100.4', pill('warn', 'Flapping'), '42 min'], ['HQ ↔ DR site', '192.0.2.77', pill('ok', 'Up'), '6 d']])}</div>`;
+    case 'video': return `<div class="wp">${top('YouTube', 'Live')}
+      <div class="video"><button class="bigplay" data-act="play" data-k="bigplay" aria-label="${ytPlaying() ? 'Pause' : 'Play'}">${svg(ytPlaying() ? 'pause' : 'play')}</button><span class="live">LIVE</span></div>
+      <h2>${TRACKS[st.track]}</h2><p>${ytPlaying() ? 'Playing.' : (st.stopped ? 'Stopped.' : 'Paused.')} This app is set to Always awake, so it never sleeps, and playing audio would protect it anyway.</p>
+      <div class="uplist"><div><i style="--p1:var(--c-enuclea);--p2:var(--c-agent)"></i>Up next · ${TRACKS[(st.track + 1) % 3]}</div><div><i style="--p1:var(--c-contoso);--p2:var(--c-enuclea)"></i>Up next · ${TRACKS[(st.track + 2) % 3]}</div></div></div>`;
+    case 'pins': {
+      const hs = [180, 120, 220, 150, 200, 110, 170, 240, 130, 190, 160, 210];
+      const cs = ['--c-personal', '--c-fabrikam', '--c-northwind', '--c-contoso', '--c-enuclea', '--c-agent'];
+      return `<div class="wp">${top('Pinterest', 'Search · workshop')}<div class="pins">${hs.map((h, i) => `<div class="pin" style="--h:${h}px;--p1:var(${cs[i % 6]});--p2:var(${cs[(i + 2) % 6]})"></div>`).join('')}</div></div>`;
+    }
+    case 'ticket': return `<div class="wp">${top('PSA', 'Tickets · #48213')}<h2>Contoso: user locked out after MFA change</h2>
+      <div class="kv"><span>Client</span><b>Contoso</b><span>Contact</span><b>Jordan Doe</b><span>Priority</span><b>P2 · respond in 1 h</b><span>Status</span><b>In progress</b></div>
+      <div class="thread"><div class="msg"><b>Jordan Doe</b>New phone, can't sign in. Authenticator says the account isn't there anymore.</div><div class="msg me" style="--c:${c}"><b>You</b>Warped the Entra tab to Claude to revoke sessions and require re-registration.</div></div></div>`;
+    case 'ticketlist': return `<div class="wp">${top('PSA', 'Tickets · My queue')}<h2>My queue</h2>
+      ${table(['#', 'Client', 'Subject', 'Due'], [['48213', 'Contoso', 'User locked out after MFA change', '45 min'], ['48207', 'Fabrikam', 'Invoice shows extra licenses', 'Today'], ['48198', 'Northwind', 'New starter on Monday', 'Fri'], ['48190', 'Contoso', 'VPN to Azure flapping', 'Today']])}</div>`;
+    case 'doc': return `<div class="wp">${top('Docs', 'Runbooks · Identity')}<h2>Reset MFA for a user</h2>
+      <ol class="steps"><li>Confirm the request with the client contact on file.</li><li>Open the user in Entra in the client's space.</li><li>Revoke sessions, then require re-registration of MFA.</li><li>Confirm the user can sign in, and note it on the ticket.</li></ol></div>`;
+    case 'mail': return `<div class="wp">${top('Mail', 'Inbox')}<h2>Inbox</h2>
+      ${table(['From', 'Subject', 'Received'], [['Fabrikam AP', 'Question about this month\'s invoice', '09:41'], ['Northwind HR', 'New starter Monday: laptop + accounts', '09:02'], ['Alerts', 'Contoso VPN tunnel flapping', '08:57'], ['Vendor', 'Renewal quote: firewall support', 'Yesterday']])}</div>`;
+    case 'rmm': return `<div class="wp">${top('RMM', 'Devices')}<h2>Devices needing attention</h2>
+      ${table(['Device', 'Client', 'Issue'], [['CON-LT-022', 'Contoso', pill('bad', 'Patch failed')], ['FAB-SRV-01', 'Fabrikam', pill('warn', 'Disk 91%')], ['NW-LT-007', 'Northwind', pill('warn', 'Offline 3 d')]])}</div>`;
+    case 'search': return `<div class="wp">${top('Search', 'Incognito')}<div class="searchbox">${svg('search')}intune enrollment error 0x80180014</div>
+      <div class="res"><div><a>Troubleshoot Windows device enrollment errors</a><small>learn.example.com/troubleshoot/intune</small>The device is blocked from enrolling by a device-type restriction…</div><div><a>Error 0x80180014 when enrolling Autopilot devices</a><small>forum.example.org/t/0x80180014</small>Check the enrollment restrictions for personally owned devices…</div></div>
+      <p>Nothing from this space is kept: storage is wiped when Scratch closes.</p></div>`;
+    case 'chat': return `<div class="wp">${top('Claude', 'Enuclea workspace')}
+      <div class="thread"><div class="msg me" style="--c:${c}"><b>You</b>Draft a client note for Contoso: we revoked Jordan's sessions and they'll re-register MFA.</div><div class="msg"><b>Claude</b>Here's a short note you can paste into the ticket. This panel runs in the Enuclea space, so it has no access to Contoso's tenant session.</div></div></div>`;
+    case 'onboard': {
+      const target = st.space === 'agent' ? 'agent space' : SP[st.space].name;
+      const link = (key, label) => `<span class="olrow"><span class="oll">${label}<small>${esc(OPEN_LEFT[key].host)}</small></span><button class="olbtn" data-act="open-left" data-id="${key}" data-k="ol-${key}" title="Send only the URL to ${esc(target)} as a new tab">${svg('left')}Open in ${esc(target)}</button></span>`;
+      return `<div class="wp">${top('Docs', 'Runbooks · Onboarding')}<h2>New client onboarding</h2>
+      <ol class="steps"><li>Have the client's global admin approve the GDAP relationship.${link('gdap', 'GDAP approval link')}</li><li>Turn on security defaults, or apply the Conditional Access baseline.${link('secdef', 'Entra · tenant overview')}</li><li>Block personally owned devices from enrolling.${link('enroll', 'Intune · enrollment restrictions')}</li><li>Add the client's domains to link routing.</li></ol>
+      <p>Open in… sends only the URL to the space you're working in. No cookies, referrer or session cross over.</p></div>`;
+    }
+    case 'gdap': return `<div class="wp">${top('Microsoft 365 admin center', `${sp.name} · Partner relationships`)}<h2>Approve partner relationship</h2>
+      <p>Enuclea is requesting granular delegated admin privileges in ${sp.name}'s tenant for 2 years.</p>
+      ${table(['Microsoft Entra role', 'Status'], [['Exchange Administrator', pill('warn', 'Pending')], ['Helpdesk Administrator', pill('warn', 'Pending')], ['Intune Administrator', pill('warn', 'Pending')], ['Security Reader', pill('warn', 'Pending')]])}
+      <div class="btnrow"><span class="fbtn">Approve all roles</span><span class="fbtn">Decline</span></div>
+      <p>Signed in as <span class="mono">admin@${esc(sp.ident)}</span> in the ${sp.name} space. The link came from the Runbooks panel, and only the URL crossed.</p></div>`;
+    case 'notes': return `<div class="wp">${top('Notes', 'Incognito')}<label for="scratch-notes" class="wp-crumb">Scratch notes. Wiped when this space closes.</label><textarea id="scratch-notes" class="notes">Fabrikam: check E3 vs Business Premium count before calling AP.</textarea></div>`;
+    case 'status': return `<div class="wp">${top('Vendor status', 'Agent identity')}<h2>All systems operational</h2>
+      ${table(['Component', 'Status'], [['Exchange Online', pill('ok', 'Operational')], ['Entra sign-in', pill('ok', 'Operational')], ['Intune', pill('warn', 'Advisory')]])}
+      <p>The agent opened this tab itself, so it uses the agent's own identity.</p></div>`;
+    case 'newtab': return `<div class="wp">${top('New tab', sp.name)}<div class="searchbox">${svg('search')}Search or type a URL</div><p>New tabs open in ${sp.name}'s identity. Their sleep policy is this space's default for tabs.</p></div>`;
+    default: return `<div class="wp">${top(sp.name, 'Home')}<h2>${sp.name}</h2><div class="tiles"><div class="tile"><span>Pinned</span><b>4</b></div><div class="tile"><span>Updated</span><b>Today</b></div><div class="tile"><span>Owner</span><b>${sp.name}</b></div></div></div>`;
+  }
+}
+
+/* ---------- rail ---------- */
+function railItem(id) {
+  const sp = SP[id];
+  const playing = id === 'personal' && ytPlaying();
+  const nWarp = WARPS.filter(w => w.space === id).length;
+  const ov = playing ? `<span class="ov">${svg(st.muted[id] ? 'spkoff' : 'spk')}</span>` : (sp.incognito ? `<span class="ov">${svg('mask')}</span>` : '');
+  const sub = nWarp ? `<small class="ag-t">${nWarp} with agent</small>` : (sp.incognito ? '<small>Incognito</small>' : (playing ? `<small>${st.muted[id] ? 'Muted' : 'Playing'}</small>` : ''));
+  return `<div class="sp-row"><button class="sp" data-act="space" data-id="${id}" data-k="space-${id}" aria-current="${st.space === id}"${st.rail === 'tiles' ? ` title="${sp.name}"` : ''}>
+    <span class="ico" style="--c:${colorOf(id)}">${sp.ab}${ov}${nWarp ? '<span class="wdot"></span>' : ''}</span>
+    <span class="nm"><span class="nm-t">${sp.name}</span>${sub}</span></button>
+    ${playing ? `<button class="sp-mute" data-act="mute-space" data-id="${id}" data-k="mute-${id}" aria-label="${st.muted[id] ? 'Unmute' : 'Mute'} ${sp.name}" title="${st.muted[id] ? 'Unmute' : 'Mute'} this space">${svg(st.muted[id] ? 'spkoff' : 'spk')}</button>` : ''}</div>`;
+}
+function renderRail() {
+  const s = agentStatus();
+  const tiles = st.rail === 'tiles';
+  $('#rail').classList.toggle('tiles', tiles);
+  $('#win').style.setProperty('--rc', st.space === 'agent' ? 'var(--c-agent)' : colorOf(st.space));
+  let h = `<div class="rail-top"><div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+    <div class="rail-mode" role="group" aria-label="Rail layout">
+      <button data-act="rail-mode" data-id="list" data-k="rail-list" aria-pressed="${!tiles}" aria-label="List" title="List: icon and name">${svg('rows')}</button>
+      <button data-act="rail-mode" data-id="tiles" data-k="rail-tiles" aria-pressed="${tiles}" aria-label="Tiles" title="Tiles: spaces side by side">${svg('tiles')}</button>
+    </div></div><div class="rail-scroll">
+    <div class="rg-static">Agent</div>
+    <div class="rg-items"><div class="sp-row"><button class="sp agent" data-act="space" data-id="agent" data-k="space-agent" aria-current="${st.space === 'agent'}"${tiles ? ' title="Claude"' : ''}>
+      <span class="ico" style="--c:var(--c-agent)">${svg('spark')}${s.k === 'work' ? '<span class="ring"></span>' : ''}${s.k === 'needs' ? '<span class="needs"></span>' : ''}</span>
+      <span class="nm"><span class="nm-t">Claude</span><small>${s.label}</small></span></button></div></div>`;
+  for (const r of RAIL) {
+    if (r.sep) { h += '<div class="sep" role="separator"></div>'; continue; }
+    const closed = r.g && st.collapsed[r.g];
+    if (r.g) h += `<button class="rg-h" data-act="group" data-id="${r.g}" data-k="g-${r.g}" aria-expanded="${!closed}">${r.g}${svg('chev')}</button>`;
+    h += `<div class="rg-items">${r.ids.filter(id => !closed || id === st.space).map(railItem).join('')}</div>`;
+  }
+  h += `</div><div class="rail-foot"><button class="add" data-act="add-space" data-k="add-space">${svg('plus')}Add space</button></div>`;
+  $('#rail').innerHTML = h;
+}
+
+/* ---------- address row ---------- */
+function ctx() {
+  if (st.space === 'agent') {
+    if (!st.watch) return { owner: 'agent', host: 'Agent space · overview' };
+    if (st.watch.own) { const ot = SP.agent.tabs.find(x => x.id === st.watch.id); return { owner: 'agent', host: ot.host, tab: ot }; }
+    const t = tabOf(st.watch.space, st.watch.id);
+    return { owner: st.watch.space, host: t.host, tab: t };
+  }
+  const sel = st.sel[st.space];
+  const it = itemOf(st.space, sel);
+  if (!it) return { owner: st.space, host: 'New tab' };
+  return { owner: st.space, host: subst(it.host, st.space), it, sel };
+}
+function renderAddr() {
+  const c = ctx();
+  const o = SP[c.owner];
+  const chipName = c.owner === 'agent' ? 'Claude · agent identity' : (o.incognito ? `${o.name} · incognito` : o.name);
+  let extra = '';
+  if (c.sel && c.sel.k === 'app') extra = `<span class="modechip">${c.it.mode === 'return' ? 'Return' : 'Follow'} app</span>`;
+  if (c.sel && c.sel.k === 'tpl') extra = `<span class="modechip">Template · ${c.it.mode === 'return' ? 'Return' : 'Follow'}</span>`;
+  if (c.sel && c.sel.k === 'tab') {
+    extra = c.it.warped
+      ? `<button class="warpbtn" data-act="pull" data-sid="${st.space}" data-id="${c.it.id}" data-k="addr-pull">${svg('pull')}Pull back</button>`
+      : `<button class="warpbtn" data-act="warp" data-sid="${st.space}" data-id="${c.it.id}" data-k="addr-warp">${svg('warp')}Warp to agent</button>`;
+  }
+  if (st.space === 'agent' && st.watch && !st.watch.own) extra = `<span class="modechip">Warped from ${SP[st.watch.space].name}</span>`;
+  const live = ytPlaying() && !st.volMuted;
+  $('#addr').innerHTML = `
+    <button class="ib" data-act="back" data-k="back" aria-label="Back">${svg('back')}</button>
+    <button class="ib" data-act="fwd" data-k="fwd" aria-label="Forward">${svg('fwd')}</button>
+    <button class="ib" data-act="reload" data-k="reload" aria-label="Reload">${svg('reload')}</button>
+    <button class="ib" data-act="home" data-k="home" aria-label="Home">${svg('home')}</button>
+    <div class="url"><span class="idchip" style="--c:${colorOf(c.owner)}">${o.incognito ? svg('mask') : ''}${esc(chipName)}</span><span class="host">${esc(c.host)}</span>${extra}</div>
+    <div class="tools">
+      ${st.rec ? `<button class="recpill" data-act="cap-stop" data-k="rec-stop" aria-label="Stop recording">${svg('rec')}<span id="rectime">${recTime()}</span>Stop</button>` : ''}
+      <button class="ib" data-act="pop" data-id="cap" data-k="t-cap" aria-label="Capture screenshot or video" aria-expanded="${st.pop === 'cap'}" title="Capture">${svg('cam')}</button>
+      <button class="ib" data-act="pop" data-id="search" data-k="t-search" aria-label="Quick switcher" aria-expanded="${st.pop === 'search'}" title="Quick switcher (⌘K)">${svg('search')}</button>
+      <button class="ib" data-act="pop" data-id="dl" data-k="t-dl" aria-label="Downloads" aria-expanded="${st.pop === 'dl'}">${svg('dl')}</button>
+      <button class="ib" data-act="pop" data-id="ext" data-k="t-ext" aria-label="Extensions" aria-expanded="${st.pop === 'ext'}">${svg('ext')}</button>
+      <button class="ib" data-act="pop" data-id="media" data-k="t-media" aria-label="Media and volume" aria-expanded="${st.pop === 'media'}">${svg(st.volMuted ? 'spkoff' : 'spk')}${live ? '<span class="eq"><i></i><i></i><i></i></span>' : ''}</button>
+      <button class="ib" data-act="settings" data-k="t-gear" aria-label="Settings">${svg('gear')}</button>
+    </div>`;
+}
+
+/* ---------- app bar ---------- */
+function appIcon(a, sid) { return `<span class="ai" style="--c:${colorOf(sid)}">${a.ab}</span>`; }
+function renderAppbar() {
+  if (st.space === 'agent') {
+    $('#appbar').innerHTML = `<div class="agentbar">${svg('spark')}<b>Agent space</b><span>Claude's own tabs use the agent's identity. Tabs you warp here keep yours.</span></div>`;
+    return;
+  }
+  const sp = SP[st.space];
+  const sel = st.sel[st.space];
+  let h = '';
+  for (const tid of sp.tpl || []) {
+    const T = TPL[tid];
+    h += `<div class="grp" style="--c:${colorOf(st.space)}"><button class="grp-l" data-act="tpl-menu" data-id="${tid}" data-k="tplm-${tid}">${T.name}<span class="tag">Template</span>${svg('chev')}</button>
+      ${T.apps.map(a => { const on = sel && sel.k === 'tpl' && sel.id === `${tid}:${a.id}`; return `<button class="app ic" data-act="sel-tpl" data-id="${tid}:${a.id}" data-k="tpl-${tid}-${a.id}" aria-pressed="${on}" title="${a.name} · opens in ${sp.name}">${appIcon(a, st.space)}</button>`; }).join('')}</div>`;
+  }
+  if ((sp.tpl || []).length && sp.apps.length) h += '<span class="vdiv"></span>';
+  for (const a of sp.apps) {
+    const on = sel && sel.k === 'app' && sel.id === a.id;
+    h += `<button class="app" data-act="sel-app" data-id="${a.id}" data-k="app-${a.id}" aria-pressed="${on}" title="${a.name} · ${a.mode === 'return' ? 'Return' : 'Follow'} · ${LIFE[a.life]}">${appIcon(a, st.space)}<span>${esc(a.name)}</span>${a.life === 'awake' ? svg('sun', 'mini') : ''}</button>`;
+    if (on) h += `<button class="more" data-act="app-menu" data-id="${a.id}" data-k="appm-${a.id}" aria-label="${esc(a.name)} options">${svg('dots')}</button>`;
+  }
+  h += `<button class="newtab" data-act="add-app" data-k="add-app" aria-label="Add app" title="Promote a tab to add an app">${svg('plus')}</button>`;
+  $('#appbar').innerHTML = h;
+}
+
+/* ---------- tabs ---------- */
+function ringFor(t) {
+  const f = Math.max(0, Math.min(1, (t.ttl || 15) / 15));
+  const C = 2 * Math.PI * 5;
+  return `<svg class="i" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-opacity=".3" stroke-width="2"/><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="${(C * f).toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 7 7)"/></svg>`;
+}
+function stateIcon(t) {
+  if (t.sleeping) return `<span class="st" title="Sleeping">${svg('moon')}</span>`;
+  if (t.life === 'ephemeral') return `<span class="st" title="Ephemeral · closes in ${t.ttl || 15} min unseen">${ringFor(t)}</span>`;
+  if (t.life === 'awake') return `<span class="st sun" title="Always awake">${svg('sun')}</span>`;
+  return '';
+}
+function renderTabs() {
+  const el = $('#tabs');
+  if (st.space === 'agent') {
+    let h = `<div class="tab ${!st.watch ? 'on' : ''}"><button class="tab-main" role="tab" aria-selected="${!st.watch}" data-act="overview" data-k="tab-overview"><span class="fav" style="--c:var(--c-agent)"></span><span class="tt">Overview</span></button></div>`;
+    for (const w of WARPS) {
+      const t = tabOf(w.space, w.id);
+      const on = st.watch && !st.watch.own && st.watch.space === w.space && st.watch.id === w.id;
+      h += `<div class="tab ${on ? 'on' : ''}" title="${esc(t.title)} · ${SP[w.space].name} identity"><button class="tab-main" role="tab" aria-selected="${on}" data-act="watch" data-sid="${w.space}" data-id="${w.id}" data-k="atab-${w.id}"><span class="fav" style="--c:${colorOf(w.space)}"></span><span class="tt">${esc(short(t.title))}</span>${w.done ? `<span class="st sun">${svg('star')}</span>` : '<span class="spin"></span>'}</button></div>`;
+    }
+    for (const t of SP.agent.tabs) {
+      const on = st.watch && st.watch.own && st.watch.id === t.id;
+      h += `<div class="tab ${on ? 'on' : ''}"><button class="tab-main" role="tab" aria-selected="${on}" data-act="watch-own" data-id="${t.id}" data-k="atab-${t.id}"><span class="fav" style="--c:var(--c-agent)"></span><span class="tt">${esc(short(t.title))}</span></button></div>`;
+    }
+    el.innerHTML = h;
+    return;
+  }
+  const sp = SP[st.space];
+  const sel = st.sel[st.space];
+  let h = '';
+  for (const t of sp.tabs) {
+    const on = sel && sel.k === 'tab' && sel.id === t.id;
+    if (t.warped) {
+      const w = warpOf(st.space, t.id);
+      h += `<div class="tab ghost ${on ? 'on' : ''}" title="${esc(t.title)} · with the agent"><button class="tab-main" role="tab" aria-selected="${on}" data-act="sel-tab" data-id="${t.id}" data-k="tab-${t.id}"><span class="gdot ${w && !w.done ? 'live' : ''}"></span><span class="tt">With agent · ${esc(short(t.title))}</span></button><button class="tab-b w" data-act="pull" data-sid="${st.space}" data-id="${t.id}" data-k="tabpull-${t.id}" aria-label="Pull back ${esc(short(t.title))}" title="Pull back">${svg('pull')}</button></div>`;
+      continue;
+    }
+    const tip = `${t.title} · ${LIFE[t.life]}${t.rule ? ` (site rule: ${t.rule})` : ''}${t.sleeping ? ' · sleeping' : ''}`;
+    h += `<div class="tab ${on ? 'on' : ''} ${t.sleeping ? 'sleep' : ''}" data-ctx="tab" data-id="${t.id}" title="${esc(tip)}">
+      <button class="tab-main" role="tab" aria-selected="${on}" data-act="sel-tab" data-id="${t.id}" data-k="tab-${t.id}"><span class="fav" style="--c:${colorOf(st.space)}"></span><span class="tt">${esc(t.title)}</span>${stateIcon(t)}</button>
+      <button class="tab-b w" data-act="warp" data-sid="${st.space}" data-id="${t.id}" data-k="tabwarp-${t.id}" aria-label="Warp ${esc(short(t.title))} to agent" title="Warp to agent">${svg('warp')}</button>
+      <button class="tab-b" data-act="tab-menu" data-id="${t.id}" data-k="tabm-${t.id}" aria-label="Tab options">${svg('dots')}</button></div>`;
+  }
+  h += `<button class="newtab" data-act="new-tab" data-k="new-tab" aria-label="New tab">${svg('plus')}</button>`;
+  el.innerHTML = h;
+}
+
+/* ---------- stage ---------- */
+function thumb(kind, sid, big) { return `<div class="thumb ${big ? 'big' : ''}"><div class="thumb-in">${page(kind, sid)}</div><div class="band" style="--c:${colorOf(sid)}"></div></div>`; }
+function statusLine(w) {
+  if (w.controller === 'user') return `<div class="status">${svg('hand')}You have control · agent paused</div>`;
+  if (w.done) return `<div class="status done">${svg('star')}${w.steps[w.step]}</div>`;
+  return `<div class="status"><span class="spin"></span>${w.steps[w.step]}</div>`;
+}
+function agentOverview() {
+  const s = agentStatus();
+  const warped = WARPS.map(w => { const t = tabOf(w.space, w.id); return `<article class="card">${thumb(t.page, w.space)}<div class="card-b"><div class="card-t"><span class="idchip" style="--c:${colorOf(w.space)}">${SP[w.space].name}</span><b>${esc(t.title)}</b></div>${statusLine(w)}<div class="card-a"><button class="btn agent" data-act="watch" data-sid="${w.space}" data-id="${w.id}" data-k="cw-${w.id}">${svg('eye')}Watch</button><button class="btn ghost" data-act="pull" data-sid="${w.space}" data-id="${w.id}" data-k="cp-${w.id}">${svg('pull')}Pull back</button></div></div></article>`; }).join('');
+  const own = SP.agent.tabs.map(t => `<article class="card">${thumb(t.page, 'agent')}<div class="card-b"><div class="card-t"><span class="idchip" style="--c:var(--c-agent)">Agent identity</span><b>${esc(t.title)}</b></div><div class="status">Opened by Claude</div><div class="card-a"><button class="btn" data-act="watch-own" data-id="${t.id}" data-k="co-${t.id}">${svg('eye')}Watch</button></div></div></article>`).join('');
+  return `<div class="ag"><div class="ag-h"><span class="ico lg" style="--c:var(--c-agent)">${svg('spark')}</span><div><h2>Claude</h2><p>${s.label}. Watch any tab, take control, or pull a tab back to its space.</p></div></div>
+    <section><h3>Your tabs, warped here <span>${WARPS.length}</span></h3>${WARPS.length ? `<div class="cards">${warped}</div>` : '<p class="empty">Nothing warped right now. In any space, choose <b>Warp to agent</b> on a tab. It arrives here still signed in, with its own space\'s identity.</p>'}</section>
+    <section><h3>Agent's own tabs <span>${SP.agent.tabs.length}</span></h3><div class="cards">${own}</div></section></div>`;
+}
+function watchView() {
+  if (st.watch.own) {
+    const t = SP.agent.tabs.find(x => x.id === st.watch.id);
+    return { band: '--c-agent', html: `<div class="watchbar">${svg('spark')}<b>Claude's own tab</b><span>Agent identity. None of your logins.</span><span class="grow"></span><button class="btn sm ghost" data-act="overview" data-k="wb-ov">Back to overview</button></div>${page(t.page, 'agent')}` };
+  }
+  const w = warpOf(st.watch.space, st.watch.id);
+  const t = tabOf(w.space, w.id);
+  const sp = SP[w.space];
+  let bar;
+  if (w.controller === 'user') bar = `${svg('hand')}<b>You have control</b><span>Claude is paused on this tab.</span><span class="grow"></span><button class="btn sm agent" data-act="handback" data-k="wb-hb">Hand back to Claude</button>`;
+  else if (w.done) bar = `${svg('star')}<b>Claude is finished</b><span>${w.steps[w.step]}</span><span class="grow"></span><button class="btn sm" data-act="take" data-k="wb-take">${svg('hand')}Take control</button>`;
+  else bar = `<span class="spin"></span><b>Claude is driving</b><span>${w.steps[w.step]}</span><span class="grow"></span><span class="vo">View only</span><button class="btn sm" data-act="take" data-k="wb-take">${svg('hand')}Take control</button>`;
+  bar += `<button class="btn sm ghost" data-act="pull" data-sid="${w.space}" data-id="${w.id}" data-k="wb-pull">${svg('pull')}Pull back to ${sp.name}</button>`;
+  return { band: sp.color, html: `<div class="watchbar">${bar}</div><div class="${w.controller === 'agent' ? 'locked' : ''}">${page(t.page, w.space)}</div>` };
+}
+function withAgent(sid, t) {
+  const w = warpOf(sid, t.id);
+  const sp = SP[sid];
+  return `<div class="wa">${thumb(t.page, sid, true)}<div class="wa-t"><span class="eyebrow">With the agent</span><h2>${esc(t.title)}</h2>
+    <p>This tab is in Claude's space and still signed in to ${sp.name}. Its cookies, storage and sleep policy stay ${sp.name}'s. Keep working in your other tabs.</p>
+    ${w ? statusLine(w) : ''}<div class="card-a"><button class="btn agent" data-act="watch" data-sid="${sid}" data-id="${t.id}" data-k="wa-watch">${svg('eye')}Watch in agent space</button><button class="btn ghost" data-act="pull" data-sid="${sid}" data-id="${t.id}" data-k="wa-pull">${svg('pull')}Pull back</button></div></div></div>`;
+}
+function emptyState(sid) {
+  const sp = SP[sid];
+  return `<div class="emptyst"><span class="ico lg" style="--c:${colorOf(sid)}">${sp.ab}</span><h2>No open tabs in ${sp.name}</h2>
+    <p>The M365 Admin template above opens every app in ${sp.name}'s identity, with ${sp.name}'s tenant filled in. Try the Azure app (Az).</p></div>`;
+}
+function companionHTML() {
+  const c = COMP.find(x => x.id === st.comp);
+  const o = SP[c.owner];
+  return `<aside class="comp" aria-label="${c.name}"><div class="comp-h"><span class="ico sm" style="--c:${colorOf(c.owner)}">${c.ab}</span>
+    <div class="comp-t"><b>${c.name}</b><span class="idchip" style="--c:${colorOf(c.owner)}">${o.incognito ? svg('mask') : ''}${o.name} identity${o.incognito ? ' · incognito' : ''}</span></div>
+    <button class="ib" data-act="comp-pin" data-k="comp-pin" aria-pressed="${st.pinned}" aria-label="${st.pinned ? 'Unpin panel' : 'Pin panel beside the page'}" title="${st.pinned ? 'Unpin' : 'Pin beside the page'}">${svg('pin')}</button>
+    <button class="ib" data-act="comp-close" data-k="comp-close" aria-label="Close panel">${svg('x')}</button></div>
+    <div class="cell"><div class="stage">${page(c.page, c.owner)}</div><div class="band" style="--c:${colorOf(c.owner)}"></div></div></aside>`;
+}
+function renderStage() {
+  const wrap = $('#stagewrap');
+  wrap.className = 'stagewrap' + (st.comp && st.pinned ? ' docked' : '');
+  let html, band = SP[st.space].color, agentBg = false;
+  if (st.space === 'agent') {
+    if (!st.watch) { html = agentOverview(); agentBg = true; }
+    else { const v = watchView(); html = v.html; band = v.band; }
+  } else {
+    const sel = st.sel[st.space];
+    const it = itemOf(st.space, sel);
+    if (!it) html = emptyState(st.space);
+    else if (sel.k === 'tab' && it.warped) html = withAgent(st.space, it);
+    else html = page(it.page, st.space);
+  }
+  $('#win').style.setProperty('--sc', `var(${band})`);
+  wrap.innerHTML = `<div class="cell"><div class="stage ${agentBg ? 'agentbg' : ''}">${html}</div><div class="band" style="--c:var(${band})"></div></div>${st.comp ? companionHTML() : ''}`;
+}
+
+/* ---------- companion rail ---------- */
+function renderCrail() {
+  $('#crail').innerHTML = `<span class="cr-l">Companion</span>` + COMP.map(c => {
+    const o = SP[c.owner];
+    return `<button class="cb" data-act="comp" data-id="${c.id}" data-k="cb-${c.id}" aria-pressed="${st.comp === c.id}" aria-label="${c.name}, ${o.name} identity" title="${c.name} · ${o.name} identity" style="--c:${colorOf(c.owner)}">${c.ab}${o.incognito ? `<span class="ov">${svg('mask')}</span>` : ''}</button>`;
+  }).join('');
+}
+
+/* ---------- popovers ---------- */
+function lifeRadios(cur) {
+  return Object.keys(LIFE).map(l => `<button class="mi" role="menuitemradio" aria-checked="${cur === l}" data-act="set-life" data-life="${l}" data-k="life-${l}"><span class="rd"></span>${LIFE[l]}<small>${LIFE_NOTE[l]}</small></button>`).join('');
+}
+function menuHTML() {
+  const m = st.menu;
+  const sp = SP[m.sid];
+  let h = '';
+  if (m.type === 'tab') {
+    const t = tabOf(m.sid, m.id);
+    h = `<button class="mi w" role="menuitem" data-act="warp" data-sid="${m.sid}" data-id="${t.id}" data-k="m-warp">${svg('warp')}Warp to agent</button>
+      <button class="mi" role="menuitem" data-act="promote" data-k="m-promote">${svg('star')}Promote to app</button>
+      <div class="mh">Sleep policy</div>${lifeRadios(t.life)}
+      ${t.rule ? `<p class="mnote">Set by the site rule <code>${t.rule}</code>. A choice here overrides it for this tab only.</p>` : ''}
+      <p class="mnote">A tab never sleeps while it plays audio, uses the camera or mic, holds unsaved input, or is with the agent.</p>
+      <hr><button class="mi" role="menuitem" data-act="close-tab" data-k="m-close">${svg('x')}Close tab</button>`;
+  } else if (m.type === 'app') {
+    const a = sp.apps.find(x => x.id === m.id);
+    h = `<div class="mh">${esc(a.name)} · when you come back</div>
+      <button class="mi" role="menuitemradio" aria-checked="${a.mode === 'return'}" data-act="set-mode" data-mode="return" data-k="mode-r"><span class="rd"></span>Return<small>opens at the marked page</small></button>
+      <button class="mi" role="menuitemradio" aria-checked="${a.mode === 'follow'}" data-act="set-mode" data-mode="follow" data-k="mode-f"><span class="rd"></span>Follow<small>opens where you left off</small></button>
+      <button class="mi" role="menuitem" data-act="set-home" data-k="m-home">${svg('home')}Set this page as home</button>
+      <div class="mh">Sleep policy</div>${lifeRadios(a.life)}`;
+  } else if (m.type === 'tpl') {
+    const T = TPL[m.id];
+    const placed = Object.values(SP).filter(s => (s.tpl || []).includes(m.id)).map(s => s.name);
+    h = `<div class="mh">${T.name} · template group</div>
+      <p class="mnote">Golden image, placed in ${placed.join(', ')}. Changes to the template update all ${placed.length} spaces at once. A space can't change what's inside. Per-space differences come only from variables like this one:</p>
+      <p class="mnote">Here: <code>tenant.domain = ${esc(sp.ident)}</code></p><hr>
+      ${T.apps.map(a => `<button class="mi" role="menuitem" data-act="sel-tpl" data-id="${m.id}:${a.id}" data-k="mt-${a.id}"><span class="ai" style="--c:${colorOf(m.sid)};width:22px;height:22px;border-radius:6px;display:grid;place-items:center;font-size:10px;font-weight:700;color:var(--c);background:color-mix(in srgb,var(--c) 18%,transparent)">${a.ab}</span>${a.name}<small>${a.mode === 'return' ? 'Return' : 'Follow'}</small></button>`).join('')}`;
+  }
+  return `<div class="pop" role="menu" style="left:${m.x}px;top:${m.y}px">${h}</div>`;
+}
+function mediaHTML() {
+  const vo = st.volMuted ? 'Muted' : `${st.vol}%`;
+  return `<div class="pop wide" role="dialog" aria-label="Media and volume" style="right:64px;top:48px">
+    <div class="mh">Now playing</div>
+    <div class="np"><div class="art"></div><div class="np-t"><b>${TRACKS[st.track]}</b><span><i class="dot" style="--c:var(--c-personal)"></i>YouTube · Personal space · ${st.playing ? 'Playing' : (st.stopped ? 'Stopped' : 'Paused')}</span></div></div>
+    <div class="ctl"><button class="ib" data-act="prev" data-k="mprev" aria-label="Previous">${svg('prev')}</button><button class="ib big" data-act="play" data-k="mplay" aria-label="${st.playing ? 'Pause' : 'Play'}">${svg(st.playing ? 'pause' : 'play')}</button><button class="ib" data-act="next" data-k="mnext" aria-label="Next">${svg('next')}</button><button class="ib" data-act="stop" data-k="mstop" aria-label="Stop">${svg('stop')}</button><span class="grow"></span><button class="btn sm ghost" data-act="jump-media" data-k="mjump">Go to tab</button></div>
+    <div class="mh">Browser volume</div>
+    <div class="vol"><button class="ib" data-act="vol-down" data-k="vdown" aria-label="Volume down">${svg('minus')}</button><input id="vol" type="range" min="0" max="100" step="5" value="${st.vol}" aria-label="Browser volume"><button class="ib" data-act="vol-up" data-k="vup" aria-label="Volume up">${svg('plus')}</button><button class="ib" data-act="vol-mute" data-k="vmute" aria-pressed="${st.volMuted}" aria-label="${st.volMuted ? 'Unmute browser' : 'Mute browser'}">${svg(st.volMuted ? 'spkoff' : 'spk')}</button><output id="volout" for="vol">${vo}</output></div>
+    <p class="mnote">Volume applies to every page in the browser, separate from your system volume. To mute one space, use its speaker in the rail.</p></div>`;
+}
+function extHTML() {
+  const sid = st.space === 'agent' ? 'agent' : st.space;
+  const where = SP[sid].name;
+  const rows = EXT.map(e => {
+    const applies = e.kind === 'carry' || e.only === sid;
+    const on = applies && !e.off[sid];
+    const sub = e.kind === 'carry' ? (e.off[sid] ? `Carry-along · off in ${where}` : 'Carry-along · every space') : `Space-local · ${SP[e.only].name} only`;
+    return `<div class="ext"><span class="ai" style="--c:var(${e.color})">${e.ab}</span><span class="ext-t">${e.name}<small>${sub}</small></span><button class="sw" role="switch" aria-checked="${on}" aria-label="${e.name} in ${where}" data-act="ext-toggle" data-id="${e.id}" data-k="ext-${e.id}" ${applies ? '' : 'disabled'}></button></div>`;
+  }).join('');
+  return `<div class="pop wide" role="dialog" aria-label="Extensions" style="right:100px;top:48px"><div class="mh">Extensions in ${where}</div>${rows}
+    <p class="mnote">Installed once. Carry-along extensions follow you into every space. Your logins don't. 1Password unlocks once for all spaces.</p></div>`;
+}
+function dlHTML() {
+  const sid = st.space === 'agent' ? 'contoso' : st.space;
+  const sp = SP[sid];
+  const items = sid === 'contoso' ? [['Contoso_MFA_audit.csv', '2 min ago'], ['VPN_config_backup.xml', '1 h ago']] : [];
+  return `<div class="pop wide" role="dialog" aria-label="Downloads" style="right:136px;top:48px"><div class="mh">Downloads · ${sp.name}</div>
+    ${items.length ? items.map(i => `<div class="dl">${i[0]}<small>${sp.folder} · ${i[1]}</small></div>`).join('') : `<p class="mnote">Nothing downloaded in ${sp.name} yet.</p>`}
+    <p class="mnote">Each space saves to its own folder, here <code>${sp.folder}</code>, so client files never mix.</p></div>`;
+}
+function qsIndex() {
+  const out = [];
+  for (const sid of Object.keys(SP)) {
+    if (sid === 'agent') { out.push({ label: 'Claude · agent space', sub: 'Agent', sid }); continue; }
+    const sp = SP[sid];
+    out.push({ label: sp.name, sub: 'Space', sid });
+    for (const tid of sp.tpl || []) for (const a of TPL[tid].apps) out.push({ label: a.name, sub: `${sp.name} · template app`, sid, sel: { k: 'tpl', id: `${tid}:${a.id}` } });
+    for (const a of sp.apps) out.push({ label: a.name, sub: `${sp.name} · app`, sid, sel: { k: 'app', id: a.id } });
+    for (const t of sp.tabs) out.push({ label: t.title, sub: `${sp.name} · tab${t.warped ? ' · with agent' : ''}`, sid, sel: { k: 'tab', id: t.id } });
+  }
+  return out;
+}
+function qsResults() {
+  const q = st.q.trim().toLowerCase();
+  const all = qsIndex();
+  const hits = (q ? all.filter(r => (r.label + ' ' + r.sub).toLowerCase().includes(q)) : all.filter(r => r.sub === 'Space' || r.sub === 'Agent')).slice(0, 9);
+  if (!hits.length) return `<p class="mnote">No match. Try a client name, an app or a tab title.</p>`;
+  return hits.map((r, i) => `<button class="mi" data-act="qs-go" data-i="${i}" data-k="qs-${i}"><span class="dot" style="--c:${colorOf(r.sid)}"></span>${esc(r.label)}<small>${esc(r.sub)}</small></button>`).join('');
+}
+let qsHits = [];
+function searchHTML() {
+  return `<div class="pop wide" role="dialog" aria-label="Quick switcher" style="right:172px;top:48px">
+    <label class="qs" for="qs-input">${svg('search')}<input id="qs-input" type="text" placeholder="Jump to a space, app or tab" value="${esc(st.q)}" autocomplete="off"></label>
+    <div class="qr" id="qr">${qsResults()}</div></div>`;
+}
+function recTime() {
+  if (!st.rec) return '0:00';
+  const s = Math.floor((Date.now() - st.rec.start) / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+function capHTML() {
+  const sid = st.space === 'agent' ? (st.watch && !st.watch.own ? st.watch.space : 'agent') : st.space;
+  const folder = sid === 'agent' ? '~/Downloads/Agent' : SP[sid].folder;
+  return `<div class="pop wide" role="dialog" aria-label="Capture" style="right:208px;top:48px">
+    <div class="mh">Screenshot</div>
+    <button class="mi" data-act="cap-shot" data-id="visible" data-k="cs-v">${svg('shot')}Visible area<small>⇧⌘1</small></button>
+    <button class="mi" data-act="cap-shot" data-id="full" data-k="cs-f">${svg('shot')}Full page<small>scrolls for you</small></button>
+    <button class="mi" data-act="cap-shot" data-id="region" data-k="cs-r">${svg('shot')}Region<small>drag to select</small></button>
+    <div class="mh">Video</div>
+    <button class="mi" data-act="cap-rec" data-id="tab" data-k="cr-t" ${st.rec ? 'disabled' : ''}>${svg('rec')}Record this tab<small>⇧⌘2</small></button>
+    <button class="mi" data-act="cap-rec" data-id="window" data-k="cr-w" ${st.rec ? 'disabled' : ''}>${svg('rec')}Record browser window<small>other clients hidden</small></button>
+    <button class="mi" role="menuitemcheckbox" aria-checked="${st.mic}" data-act="cap-mic" data-k="cr-mic"><span class="rd"></span>${svg('mic')}Narrate with microphone</button>
+    <p class="mnote">Saved to this space's folder, <code>${folder}/Captures</code>, and copied to the clipboard. Window recordings blur other spaces' names.</p></div>`;
+}
+function computeHits() {
+  const q = st.q.trim().toLowerCase();
+  const all = qsIndex();
+  qsHits = (q ? all.filter(r => (r.label + ' ' + r.sub).toLowerCase().includes(q)) : all.filter(r => r.sub === 'Space' || r.sub === 'Agent')).slice(0, 9);
+}
+function renderPops() {
+  let h = '';
+  if (st.menu) h += menuHTML();
+  if (st.pop === 'media') h += mediaHTML();
+  if (st.pop === 'ext') h += extHTML();
+  if (st.pop === 'dl') h += dlHTML();
+  if (st.pop === 'cap') h += capHTML();
+  if (st.pop === 'search') { computeHits(); h += searchHTML(); }
+  $('#pops').innerHTML = h;
+  const vol = $('#vol');
+  if (vol) vol.addEventListener('input', () => { st.vol = +vol.value; st.volMuted = false; $('#volout').textContent = `${st.vol}%`; });
+  const qi = $('#qs-input');
+  if (qi) {
+    qi.addEventListener('input', () => { st.q = qi.value; computeHits(); $('#qr').innerHTML = qsResults(); });
+    qi.addEventListener('keydown', e => { if (e.key === 'Enter' && qsHits[0]) { e.preventDefault(); goHit(qsHits[0]); } });
+  }
+}
+
+/* ---------- render orchestration ---------- */
+function keepFocus(fn) {
+  const k = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.k : null;
+  fn();
+  if (k) { const el = document.querySelector(`[data-k="${k}"]`); if (el) el.focus({ preventScroll: true }); }
+}
+function renderAll() { keepFocus(() => { renderRail(); renderAddr(); renderAppbar(); renderTabs(); renderStage(); renderCrail(); renderPops(); }); }
+function renderLive() {
+  keepFocus(() => {
+    renderRail(); renderTabs();
+    const sel = st.sel[st.space];
+    const it = st.space !== 'agent' ? itemOf(st.space, sel) : null;
+    if (st.space === 'agent' || (it && it.warped)) renderStage();
+  });
+}
+let toastT;
+function toast(m) { const el = $('#toast'); el.textContent = m; el.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { el.hidden = true; }, 2800); }
+
+/* ---------- actions ---------- */
+function stepsFor(t) {
+  if (t.page === 'users') return ['Queued', 'Reading the user list', 'Opening Jordan Doe', 'Revoking sign-in sessions', 'Requiring MFA re-registration', 'Done · ready for your review'];
+  if (t.page === 'mailboxes') return ['Queued', 'Reading mailboxes', 'Checking forwarding rules', 'Done · ready for your review'];
+  return ['Queued', 'Reading the page', 'Working through the task', 'Done · ready for your review'];
+}
+function fly(fromEl) {
+  if (!fromEl || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const win = $('#win');
+  const to = document.querySelector('[data-k="space-agent"] .ico');
+  if (!to) return;
+  const wr = win.getBoundingClientRect(), a = fromEl.getBoundingClientRect(), b = to.getBoundingClientRect();
+  const d = document.createElement('div');
+  d.className = 'fly';
+  Object.assign(d.style, { left: `${a.left - wr.left}px`, top: `${a.top - wr.top}px`, width: `${a.width}px`, height: `${a.height}px` });
+  win.appendChild(d);
+  d.animate([{ transform: 'translate(0,0) scale(1)', opacity: 1 }, { transform: `translate(${b.left - a.left}px, ${b.top - a.top}px) scale(.15)`, opacity: .3 }], { duration: 560, easing: 'cubic-bezier(.5,0,.2,1)' }).onfinish = () => d.remove();
+}
+function warp(sid, id, srcEl) {
+  const t = tabOf(sid, id);
+  if (!t || t.warped) return;
+  fly(srcEl && srcEl.closest('.tab') ? srcEl.closest('.tab') : document.querySelector(`[data-k="tab-${id}"]`));
+  t.warped = true; t.sleeping = false;
+  WARPS.push({ space: sid, id, step: 0, controller: 'agent', done: false, steps: stepsFor(t) });
+  st.sel[sid] = { k: 'tab', id };
+  toast(`Warped to Claude · still signed in to ${SP[sid].name}`);
+}
+function pull(sid, id) {
+  const i = WARPS.findIndex(w => w.space === sid && w.id === id);
+  if (i < 0) return;
+  WARPS.splice(i, 1);
+  tabOf(sid, id).warped = false;
+  if (st.watch && !st.watch.own && st.watch.space === sid && st.watch.id === id) st.watch = null;
+  st.space = sid; st.sel[sid] = { k: 'tab', id };
+  toast(`Pulled back to ${SP[sid].name}. Same session, same slot.`);
+}
+function goHit(r) {
+  st.pop = null; st.q = '';
+  if (r.sid === 'agent') { st.space = 'agent'; st.watch = null; }
+  else { st.space = r.sid; if (r.sel) selectItem(r.sid, r.sel); }
+  renderAll();
+}
+function selectItem(sid, sel) {
+  st.sel[sid] = sel;
+  const it = itemOf(sid, sel);
+  if (sel.k === 'tab' && it && it.sleeping) { it.sleeping = false; toast(`Woke “${short(it.title)}” · reloaded with ${SP[sid].name}'s session`); }
+}
+function openMenu(type, sid, id, anchor, pt) {
+  const wr = $('#win').getBoundingClientRect();
+  let x, y;
+  if (pt) { x = pt.x - wr.left; y = pt.y - wr.top; }
+  else { const r = anchor.getBoundingClientRect(); x = r.left - wr.left; y = r.bottom - wr.top + 4; }
+  x = Math.max(8, Math.min(x, wr.width - 300));
+  y = Math.max(8, Math.min(y, wr.height - 420));
+  st.menu = { type, sid, id, x, y }; st.pop = null;
+}
+
+const MENU_OPENERS = new Set(['tab-menu', 'app-menu', 'tpl-menu']);
+$('#win').addEventListener('click', e => {
+  const a = e.target.closest('[data-act]');
+  const inPop = e.target.closest('.pop');
+  const act = a ? a.dataset.act : null;
+  if (!inPop && st.menu && !MENU_OPENERS.has(act)) st.menu = null;
+  if (!inPop && st.pop && act !== 'pop') st.pop = null;
+  if (!a) { renderPops(); return; }
+  const d = a.dataset;
+  const cur = st.space;
+  switch (act) {
+    case 'space': st.space = d.id; if (d.id === 'agent') st.watch = null; break;
+    case 'group': st.collapsed[d.id] = !st.collapsed[d.id]; break;
+    case 'rail-mode': st.rail = d.id === 'tiles' ? 'tiles' : 'list'; break;
+    case 'mute-space': st.muted[d.id] = !st.muted[d.id]; toast(st.muted[d.id] ? `${SP[d.id].name} muted. Other spaces keep their sound.` : `${SP[d.id].name} unmuted`); break;
+    case 'add-space': toast('New spaces get their own empty identity. Add them here or in the config file.'); break;
+    case 'sel-tab': selectItem(cur, { k: 'tab', id: d.id }); break;
+    case 'sel-app': { const ap = SP[cur].apps.find(x => x.id === d.id); const was = st.sel[cur]; st.sel[cur] = { k: 'app', id: d.id }; if (!(was && was.k === 'app' && was.id === d.id)) toast(`${ap.name} · ${ap.mode === 'return' ? 'Return app: Home and new sessions land on the marked page' : 'Follow app: reopens where you left off'}`); break; }
+    case 'sel-tpl': st.menu = null; st.sel[cur] = { k: 'tpl', id: d.id }; break;
+    case 'tab-menu': openMenu('tab', cur, d.id, a); break;
+    case 'app-menu': openMenu('app', cur, d.id, a); break;
+    case 'tpl-menu': openMenu('tpl', cur, d.id, a); break;
+    case 'warp': st.menu = null; warp(d.sid, d.id, a); break;
+    case 'pull': st.menu = null; pull(d.sid, d.id); break;
+    case 'watch': st.space = 'agent'; st.watch = { space: d.sid, id: d.id }; break;
+    case 'watch-own': st.space = 'agent'; st.watch = { own: true, id: d.id }; break;
+    case 'overview': st.watch = null; break;
+    case 'take': { const w = warpOf(st.watch.space, st.watch.id); w.controller = 'user'; toast('You have control. Claude gets “user in control” until you hand back.'); break; }
+    case 'handback': { const w = warpOf(st.watch.space, st.watch.id); w.controller = 'agent'; if (w.done) { w.done = false; w.step = Math.max(0, w.steps.length - 3); } toast('Handed back. Claude resumes.'); break; }
+    case 'promote': {
+      const m = st.menu; st.menu = null;
+      const sp = SP[m.sid]; const i = sp.tabs.findIndex(t => t.id === m.id); const t = sp.tabs[i];
+      sp.tabs.splice(i, 1);
+      const name = short(t.title).slice(0, 16);
+      const app = { id: `p${t.id}`, name, ab: name[0].toUpperCase(), host: t.host, page: t.page, mode: 'follow', life: t.life === 'ephemeral' ? 'standard' : t.life };
+      sp.apps.push(app); st.sel[m.sid] = { k: 'app', id: app.id };
+      toast(`“${name}” is now an app in ${sp.name}. Same session, permanent spot.`);
+      break;
+    }
+    case 'close-tab': {
+      const m = st.menu; st.menu = null;
+      const sp = SP[m.sid]; const i = sp.tabs.findIndex(t => t.id === m.id);
+      sp.tabs.splice(i, 1);
+      const nx = sp.tabs[Math.min(i, sp.tabs.length - 1)];
+      st.sel[m.sid] = nx ? { k: 'tab', id: nx.id } : (sp.apps[0] ? { k: 'app', id: sp.apps[0].id } : null);
+      break;
+    }
+    case 'set-life': {
+      const m = st.menu; st.menu = null;
+      const target = m.type === 'tab' ? tabOf(m.sid, m.id) : SP[m.sid].apps.find(x => x.id === m.id);
+      target.life = d.life; if (m.type === 'tab') { target.rule = null; if (d.life === 'ephemeral') target.ttl = 15; target.sleeping = false; }
+      toast(`${LIFE[d.life]} for “${short(target.title || target.name)}”`);
+      break;
+    }
+    case 'set-mode': { const m = st.menu; st.menu = null; const ap = SP[m.sid].apps.find(x => x.id === m.id); ap.mode = d.mode; toast(`${ap.name} is now a ${d.mode === 'return' ? 'Return' : 'Follow'} app`); break; }
+    case 'set-home': { const m = st.menu; st.menu = null; const ap = SP[m.sid].apps.find(x => x.id === m.id); toast(`Marked this page as ${ap.name}'s home`); break; }
+    case 'add-app': toast('Right-click a tab and choose Promote to app.'); break;
+    case 'new-tab': {
+      const sp = SP[cur]; const id = `n${Date.now()}`;
+      const life = ['contoso', 'fabrikam', 'northwind', 'personal'].includes(cur) ? 'aggressive' : (sp.incognito ? 'ephemeral' : 'standard');
+      sp.tabs.push({ id, title: 'New tab', host: 'about:newtab', page: 'newtab', life, ttl: 15 });
+      st.sel[cur] = { k: 'tab', id };
+      break;
+    }
+    case 'comp': st.comp = st.comp === d.id ? null : d.id; break;
+    case 'comp-pin': st.pinned = !st.pinned; break;
+    case 'comp-close': st.comp = null; break;
+    case 'pop': st.menu = null; st.pop = st.pop === d.id ? null : d.id; if (st.pop === 'search') st.q = ''; break;
+    case 'play': if (st.playing) { st.playing = false; } else { st.playing = true; st.stopped = false; } break;
+    case 'prev': st.track = (st.track + 2) % 3; st.playing = true; st.stopped = false; break;
+    case 'next': st.track = (st.track + 1) % 3; st.playing = true; st.stopped = false; break;
+    case 'stop': st.playing = false; st.stopped = true; break;
+    case 'jump-media': st.pop = null; st.space = 'personal'; st.sel.personal = { k: 'app', id: 'yt' }; break;
+    case 'vol-down': st.vol = Math.max(0, st.vol - 10); st.volMuted = false; break;
+    case 'vol-up': st.vol = Math.min(100, st.vol + 10); st.volMuted = false; break;
+    case 'vol-mute': st.volMuted = !st.volMuted; break;
+    case 'ext-toggle': { const ex = EXT.find(x => x.id === d.id); ex.off[cur] = !ex.off[cur]; break; }
+    case 'qs-go': goHit(qsHits[+d.i]); return;
+    case 'open-left': {
+      const L = OPEN_LEFT[d.id];
+      const target = st.space;
+      const life = target === 'agent' ? 'standard' : (['contoso', 'fabrikam', 'northwind'].includes(target) ? 'aggressive' : (SP[target].incognito ? 'ephemeral' : 'standard'));
+      const id = `l${Date.now()}`;
+      SP[target].tabs.push({ id, title: L.title, host: L.host, page: L.page, life, ttl: 15 });
+      if (target === 'agent') st.watch = { own: true, id };
+      else st.sel[target] = { k: 'tab', id };
+      toast(`Opened in ${target === 'agent' ? 'the agent space' : SP[target].name}. Only the URL crossed.`);
+      break;
+    }
+    case 'cap-shot': {
+      st.pop = null; st.shots += 1;
+      const c = ctx();
+      const name = c.owner === 'agent' ? 'Agent' : SP[c.owner].name;
+      const folder = c.owner === 'agent' ? '~/Downloads/Agent' : SP[c.owner].folder;
+      const kind = d.id === 'full' ? 'full page' : (d.id === 'region' ? 'region' : 'visible area');
+      flash();
+      toast(`Saved ${name}_capture_${st.shots}.png (${kind}) to ${folder}/Captures · copied`);
+      break;
+    }
+    case 'cap-rec': {
+      st.pop = null;
+      const c = ctx();
+      st.rec = { start: Date.now(), scope: d.id, owner: c.owner };
+      if (d.id === 'window') $('#win').classList.add('recwin');
+      toast(d.id === 'window' ? 'Recording the window. Other spaces\' names are blurred.' : `Recording this tab${st.mic ? ' with narration' : ''}`);
+      break;
+    }
+    case 'cap-stop': {
+      const r = st.rec; st.rec = null;
+      $('#win').classList.remove('recwin');
+      const name = r.owner === 'agent' ? 'Agent' : SP[r.owner].name;
+      const folder = r.owner === 'agent' ? '~/Downloads/Agent' : SP[r.owner].folder;
+      toast(`Saved ${name}_recording.mp4 to ${folder}/Captures`);
+      break;
+    }
+    case 'cap-mic': st.mic = !st.mic; break;
+    case 'home': {
+      const c = ctx();
+      if (c.sel && (c.sel.k === 'app' || c.sel.k === 'tpl')) toast(`Home: back to ${c.it.name}'s marked page`);
+      else toast(`Home opens ${SP[c.owner].name}'s start page`);
+      break;
+    }
+    case 'reload': toast(`Reloaded with ${SP[ctx().owner].name}'s session`); break;
+    case 'back': case 'fwd': toast('Page navigation isn\'t simulated in this mockup.'); break;
+    case 'settings': toast('Settings live in your config file: export, import, or mirror it.'); break;
+  }
+  renderAll();
+});
+$('#win').addEventListener('contextmenu', e => {
+  const tabEl = e.target.closest('[data-ctx="tab"]');
+  const appEl = e.target.closest('[data-act="sel-app"]');
+  if (!tabEl && !appEl) return;
+  e.preventDefault();
+  if (tabEl) openMenu('tab', st.space, tabEl.dataset.id, tabEl, { x: e.clientX, y: e.clientY });
+  else { st.sel[st.space] = { k: 'app', id: appEl.dataset.id }; openMenu('app', st.space, appEl.dataset.id, appEl, { x: e.clientX, y: e.clientY }); }
+  renderAll();
+});
+document.addEventListener('click', e => {
+  const inWin = e.composedPath().some(n => n && n.id === 'win');
+  if (!inWin && (st.menu || st.pop)) { st.menu = null; st.pop = null; renderPops(); renderAddr(); }
+});
+document.addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault(); st.menu = null; st.pop = 'search'; st.q = ''; renderAll();
+    const qi = $('#qs-input'); if (qi) qi.focus();
+    return;
+  }
+  if (e.key === 'Escape') {
+    if (st.menu || st.pop) { st.menu = null; st.pop = null; }
+    else if (st.comp && !st.pinned) st.comp = null;
+    else return;
+    renderAll();
+  }
+});
+
+function flash() {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const cell = document.querySelector('#stagewrap > .cell');
+  if (!cell) return;
+  const f = document.createElement('div');
+  f.className = 'flash';
+  cell.appendChild(f);
+  f.animate([{ opacity: .85 }, { opacity: 0 }], { duration: 380, easing: 'ease-out' }).onfinish = () => f.remove();
+}
+setInterval(() => { const el = document.getElementById('rectime'); if (el) el.textContent = recTime(); }, 1000);
+
+/* agent progress */
+setInterval(() => {
+  let changed = false;
+  for (const w of WARPS) {
+    if (w.done || w.controller !== 'agent') continue;
+    w.step += 1; changed = true;
+    if (w.step >= w.steps.length - 1) {
+      w.step = w.steps.length - 1; w.done = true;
+      toast(`Claude finished “${short(tabOf(w.space, w.id).title)}” · ready for your review`);
+    }
+  }
+  if (changed) renderLive();
+}, 2600);
+
+renderAll();
+})();
+</script>
