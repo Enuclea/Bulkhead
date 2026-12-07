@@ -33,7 +33,7 @@ It starts as one person's daily driver on a Mac, then rolls out to techs as they
 | **Companion group** | An app group that belongs to one space but is shown in the right-hand fly-out over whatever space you're in. |
 | **Agent area** | The group at the bottom of the rail, always last. It has one entry per agent with access. Right under each agent are the spaces it has something from, and under each space, the tabs, apps and app groups it holds. |
 | **Agent space** | An agent's own space, for its own tabs in its own identity (accounts made for the agent, never yours). |
-| **Warp / return** | Lend a tab, an app or a whole app group to an agent without changing whose session it is, and bring it back. Earlier documents call return *pull back*. |
+| **Warp / return** | Lend a tab, an app or a whole app group to an agent without changing whose session it is, and bring it back. |
 | **Agent line** | A small strip top right, under the toolbar's icons, always there. Active agents post short updates to it. |
 | **Open left** | Send a link from the companion panel to the space you're working in as a new tab. Only the URL crosses. |
 | **Carry-along extension** | An extension installed once and active in every space (1Password, an ad blocker). |
@@ -80,7 +80,7 @@ It starts as one person's daily driver on a Mac, then rolls out to techs as they
 - **Identity band:** a thin edge around the page in a quiet tone of the space's color. It's a constant cue for which tenant you're about to change, and it never pulls the eye off the page.
 - **Companion rail (right):** companion groups. Click one to fly it out over the page, or pin it to dock beside the page.
 
-The [clickable mockup](mockup.html) shows the layout, including both rail layouts (the toggle at the top of the rail). It's the earlier design: the look of the tiles, the app bar and the space's colour has moved on in the app, and the note at its top lists how. It still has the agent at the top of the rail and no agent line.
+See the current interface in [space-and-companion.webp](images/space-and-companion.webp) (a client Space beside the pinned Companion Panel) and [agent-warp-watch.webp](images/agent-warp-watch.webp) (Agent Warp Watch Mode), or the [README](../README.md).
 
 ---
 
@@ -90,7 +90,7 @@ The [clickable mockup](mockup.html) shows the layout, including both rail layout
 
 **Shared on purpose.** Carry-along extensions, browser settings, the companion panel (which keeps its own space's identity), and the OS clipboard.
 
-**Per-space settings.** Name, icon, color, incognito, lifecycle defaults, download folder, optional proxy, default search, extension enablement, agent policy, and template variables (see [template groups](#app-groups)).
+**Per-space settings.** Name, icon, color, incognito, lifecycle defaults, download folder, optional proxy (shipped in v0.1.0 for clients that allowlist a specific egress IP), default search, extension enablement, agent policy, and template variables (see [template groups](#app-groups)).
 
 **Organizing.** Spaces sit in collapsible groups and can be split by separators. You drag to reorder, and the order is saved in config. Dragging is switched on with *Rearrange* and off again when you're done, so a slip while clicking moves nothing, and nothing reorders itself.
 
@@ -99,6 +99,8 @@ The [clickable mockup](mockup.html) shows the layout, including both rail layout
 **Audio overlay.** A speaker appears on a space's icon while any page in it is making sound. Click the speaker to mute that space.
 
 **Quick switcher.** `Cmd/Ctrl+K` searches spaces, apps and open tabs everywhere, and shows each result with its space's color.
+
+**Presentation mode (planned).** Hides the rail, companion panel, and other clients' names while sharing your screen with a client.
 
 ## Apps: promote, don't bookmark
 
@@ -164,7 +166,7 @@ Both follow the same rule.
 **Watching and taking control.**
 - **Click an agent** to watch its own tabs, in its own space and identity (accounts made for the agent, never yours).
 - **Click a space under an agent** to watch everything that agent has from that space. **Click an item** to watch just that tab, app or group. Either way it's shown in the space's colour, so you can see whose it is.
-- Pages in the agent area are view-only for you, with a *Take control* button. Taking control pauses the agent on that page; it gets a clear "user in control" error, like ego lite's handoff. *Hand back* resumes the agent.
+- Pages in the agent area are view-only for you, with a *Take control* button. Taking control pauses the agent on that page; it gets a clear "user in control" error. *Hand back* resumes the agent.
 
 **Warp.** Lend a tab, an app or a whole app group to an agent: choose *Warp to* and the agent from its menu, press ⌃⌘W for the page in front, or drag it onto the agent in the rail.
 - **A sheet asks first, every time:** to which agent, in which mode, on which sites, and what you ask of it (*"Reset MFA for jdoe and require re-registration."*). Nothing is lent until you press *Lend*. What the sheet starts with is in [D19](decisions.md#d19-every-agent-is-lent-to-in-a-mode-and-no-mode-reads-cookies).
@@ -194,7 +196,7 @@ Both follow the same rule.
   - *ZeroTier*, *Tailscale* and *Private LAN*, for agents on other machines
 
   As it comes, a private LAN isn't ticked. Bulkhead never listens on a network you haven't ticked, and never uses one in place of another. If this Mac is on none of the ticked ones, nothing listens for other machines, and the window says why.
-- **Neither takes anything away.** What is lent stays lent, and tokens and pairings stay. That is the difference from the kill switch, which takes everything back and leaves MCP on. The window says what is still lent when MCP goes off, and what comes back within an agent's reach when it goes on.
+- **Neither takes anything away.** What is lent stays lent, and tokens and pairings stay. That is the difference from the kill switch, which takes everything back and latches MCP off until you explicitly re-enable it. The window says what is still lent when MCP goes off, and what comes back within an agent's reach when it goes on.
 
 **A lent page asks nothing of you** ([D20](decisions.md#d20-a-lent-page-is-kept-live-out-of-sight-and-asks-nothing-of-you)).
 - A page an agent is working on that you aren't watching is kept live out of sight. The agent works the same with your window in front, covered or minimised, or with the screen locked.
@@ -207,7 +209,7 @@ Both follow the same rule.
 - **A session is not a key.** An agent acts as a session you signed in to. It is never given what would sign it in. An agent that needs credentials of its own gets separate 1Password service access, never your browser's vault.
 - Taking control stops the agent acting, not looking ([D23](decisions.md#d23-while-you-drive-a-lent-page-its-agent-can-still-see-it)). It goes on seeing the page, so what you type there is its to read. To stop it looking, return the page.
 
-The agent can also finish and hand back. However it comes back, each tab goes to its slot and each app to its place, and a group comes back whole. The menu names the space so it can't be read as an app's *Return* mode. Earlier documents call this *pull back*.
+The agent can also finish and hand back. However it comes back, each tab goes to its slot and each app to its place, and a group comes back whole. The menu names the space so it can't be read as an app's *Return* mode.
 
 **The agent line.** A small strip top right, just under the toolbar's icons, in every space. It's always there, even with no agent connected, so it never shifts the window. An active agent posts short updates to it as pills: *● Claude: MFA reset for 2 of 5 users*.
 - **A pill has three parts:** the dot of the space it's about, the agent's name, and up to 80 characters of plain text, with no links, markup or pictures. The agent can't choose its own name or colour there, so a pill can't pass for the browser's own words.
@@ -319,24 +321,24 @@ Examples:
 
 ## Capture: screenshots and recordings
 
-Built in, one click, with no extra app or helper.
+In v0.1.0, one-click screenshot capture, Space-folder saving, arrow/box/blur markup, and clipboard copy are built in with no extra app or helper; video recording is planned.
 
 | Capture | Options |
 |---|---|
 | **Screenshot** | Visible area, full page (scrolls for you), or a region you drag. Optional quick markup: arrow, box, blur. |
-| **Video** | This tab, or the whole browser window. Optional microphone narration. Pause and resume. A recording indicator with a timer and Stop sits in the top bar. |
+| **Video (planned)** | This tab, or the whole browser window. Optional microphone narration. Pause and resume. A recording indicator with a timer and Stop sits in the top bar. |
 
 - **Lands in the right client's folder.** Captures save to the space's own folder (`~/Downloads/Clients/Contoso/Captures/`) and are copied to the clipboard. Client evidence never mixes.
-- **Safe by default.** A window recording blurs other spaces' names in the rail and hides the companion panel unless you include it. It's the same idea as presentation mode. A tab recording shows only that tab.
-- **For techs:** record a fix once and drop it into the runbook or the ticket. **For you:** record a walkthrough for a new tech without installing anything.
-- **For the agent:** what's lent can be recorded automatically while the agent works, so "what did the agent do in Contoso's tenant?" has an answer you can look at. Today that is a picture every few seconds, kept in the space's folder and noted in the activity log (`record: true` in the space's agent policy). Video comes with video capture.
+- **Safe by default (planned with video capture).** A window recording blurs other spaces' names in the rail and hides the companion panel unless you include it (the same idea as planned presentation mode). A tab recording shows only that tab.
+- **For techs (planned with video capture):** record a fix once and drop it into the runbook or the ticket, or record a walkthrough for a new tech without installing anything.
+- **For the agent:** what's lent can be recorded automatically while the agent works, so "what did the agent do in Contoso's tenant?" has an answer you can look at. In v0.1.0 that is a picture every few seconds, kept in the space's folder and noted in the activity log (`record: true` in the space's agent policy); video recording is planned.
 
 ## Extensions and 1Password
 
 - **Carry-along:** installed once, active in every space (1Password, ad blocker).
 - **Space-local:** active only in chosen spaces, e.g. a client's vendor plug-in, or an extension signed in to a different account per client (Wavebox calls this "multiple instances").
 - **Per-space off switch** for any extension.
-- **1Password everywhere, one unlock (required).** Unlocking the 1Password app unlocks fill in every space, with no per-space sign-in or unlock. This is the top technical risk and the gate for the engine choice. See [architecture](architecture.md#1password-plan).
+- **1Password everywhere, one unlock (shipped in v0.1.0).** Bulkhead ships a first-class, tested 1Password integration: the carry-along extension runs in every Space, connects over native messaging to the 1Password 8 desktop app with live lock/unlock state in the toolbar, and has its autofill menus emptied on lend and blocked while a page is warped to an agent. Unlocking the 1Password app unlocks autofill in every Space after a one-time trust step in 1Password (*Settings → Browser* → add the signed Bulkhead app from `/Applications`). See [architecture](architecture.md#1password-plan).
 
 ## Link routing
 
@@ -353,14 +355,3 @@ Built in, one click, with no extra app or helper.
 
 See [examples/bulkhead.config.yaml](examples/bulkhead.config.yaml).
 
-## Additions beyond the brief
-
-Additional quality-of-life ideas that fit the MSP workflow: They're cheap once the core exists, and each fits the MSP use case:
-
-- **Space variables** in template URLs (tenant domain, tenant ID, client code).
-- **Identity band:** a color edge and identity chip, so you always know which tenant you're about to change.
-- **Link routing rules** for links coming from Teams, Outlook and the PSA.
-- **Per-space download folders** (`~/Downloads/Clients/Contoso`), so client files never mix.
-- **Per-space proxy**, for clients that allowlist your egress IP.
-- **Presentation mode:** hides the rail, companion and other clients' names while you share your screen with a client.
-- **Agent activity log** as an exportable audit trail.
