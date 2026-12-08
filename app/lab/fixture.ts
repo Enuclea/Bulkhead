@@ -630,6 +630,7 @@ export function createFixture(railMode: 'list' | 'tiles' = 'list', theme: LabThe
     notice: null,
     focusAddress: 0,
     focusShell: 0,
+    autocomplete: [],
     statusUrl: '',
     colors: [...CANDIDATE_SPACE_COLORS],
   };

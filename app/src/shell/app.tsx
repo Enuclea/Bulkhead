@@ -10,6 +10,7 @@ import type { ActionState } from '../engine/engine.ts';
 import { MAX_NOTE, ONBOARD_APP_PROMPT } from '../browser/agents.ts';
 import type { AgentItemView, AgentView, AppView, CertificateView, Command, CompanionView, CountView, LentMark, LookView, MediaView, RailItem, RailSpace, ShellState, SwitcherEntry, TabView, WarpView, WatchView } from '../browser/shell-state.ts';
 import { displayUrl, pastedText, validateAppUrl, validateTemplateAppUrl } from '../core/address.ts';
+import { cycleInlineAutocomplete, stepInlineAutocomplete, type InlineAutocompleteState } from '../core/autocomplete.ts';
 import { formatCount, type CountFrom } from '../core/counts.ts';
 import { PAGE_RADIUS } from '../core/frame.ts';
 import { POLICY_LABELS } from '../core/lifecycle.ts';
@@ -200,10 +201,13 @@ window.addEventListener('drop', letGo);
 // The address bar takes the cursor: it shows the whole address, all of it selected, now and again
 // once a click has placed the cursor, so a right-click's menu finds it ready to copy, as in Chrome.
 function editAddress(el: HTMLInputElement): void {
-  typing.value = state.value?.active?.url ?? '';
-  el.value = typing.value;
+  const initial = state.value?.active?.url ?? '';
+  typing.value = initial;
+  el.value = initial;
   el.select();
-  requestAnimationFrame(() => el.select());
+  requestAnimationFrame(() => {
+    if (document.activeElement === el && el.value === initial) el.select();
+  });
 }
 
 // A right-click on a text field gives the edit menu, as anywhere on a Mac: Cut, Copy, Paste and
@@ -621,16 +625,46 @@ function Action({ a }: { a: ActionState }) {
 
 function AddressRow({ s }: { s: ShellState }) {
   const input = useRef<HTMLInputElement>(null);
+  const acRef = useRef<InlineAutocompleteState | null>(null);
+  const prevTypedRef = useRef<string>('');
+  const composingRef = useRef<boolean>(false);
+  const suppressRef = useRef<boolean>(false);
   const a = s.active;
   const focusCount = s.focusAddress;
   useEffect(() => {
     if (focusCount > 0) {
+      acRef.current = null;
       input.current?.focus();
       input.current?.select();
     }
   }, [focusCount]);
+  const watchActive = Boolean(s.watch);
+  useEffect(() => {
+    acRef.current = null;
+  }, [s.space?.id, watchActive]);
   const shown = typing.value ?? displayUrl(a?.url ?? '');
   const hovering = typing.value === null && s.statusUrl !== '';
+  useLayoutEffect(() => {
+    const el = input.current;
+    const ac = acRef.current;
+    if (!el || !ac || document.activeElement !== el) return;
+    const expected = ac.matches[ac.index];
+    if (expected && el.value === expected) {
+      el.setSelectionRange(ac.typed.length, expected.length);
+    }
+  }, [shown]);
+  const hasSuggestionSelection = (el: HTMLInputElement): boolean => {
+    const ac = acRef.current;
+    if (!ac) return false;
+    const expected = ac.matches[ac.index];
+    return Boolean(
+      expected &&
+      el.value === expected &&
+      el.selectionStart === ac.typed.length &&
+      el.selectionEnd === el.value.length &&
+      el.selectionEnd > el.selectionStart,
+    );
+  };
   return (
     <div class="addr drag">
       <button class="ib" data-k="back" aria-label="Back" disabled={!a?.canGoBack} onClick={() => send({ type: 'back' })}>
@@ -684,8 +718,52 @@ function AddressRow({ s }: { s: ShellState }) {
           disabled={!s.space}
           spellcheck={false}
           autocomplete="off"
-          onFocus={(e) => editAddress(e.currentTarget as HTMLInputElement)}
-          onInput={(e) => (typing.value = (e.currentTarget as HTMLInputElement).value)}
+          onFocus={(e) => {
+            const el = e.currentTarget as HTMLInputElement;
+            acRef.current = null;
+            suppressRef.current = false;
+            composingRef.current = false;
+            editAddress(el);
+            prevTypedRef.current = el.value;
+          }}
+          onCompositionStart={() => {
+            composingRef.current = true;
+            acRef.current = null;
+          }}
+          onCompositionEnd={(e) => {
+            composingRef.current = false;
+            prevTypedRef.current = (e.currentTarget as HTMLInputElement).value;
+          }}
+          onMouseDown={() => {
+            acRef.current = null;
+          }}
+          onInput={(e) => {
+            const el = e.currentTarget as HTMLInputElement;
+            const ev = e as unknown as InputEvent;
+            const inputType = typeof ev.inputType === 'string' ? ev.inputType : '';
+            const isDeletingOrNonAppend =
+              suppressRef.current ||
+              watchActive ||
+              /^(delete|history|insertFromPaste|insertFromDrop)/i.test(inputType);
+            suppressRef.current = false;
+            const caretAtEnd = el.selectionStart === el.value.length && el.selectionEnd === el.value.length;
+            const step = stepInlineAutocomplete({
+              value: el.value,
+              prevTyped: prevTypedRef.current,
+              caretAtEnd,
+              isComposing: composingRef.current || Boolean(ev.isComposing),
+              isDeletingOrNonAppend,
+              isInsertText: inputType === 'insertText',
+              candidates: watchActive ? [] : s.autocomplete,
+            });
+            prevTypedRef.current = el.value;
+            acRef.current = step.state;
+            typing.value = step.displayValue;
+            if (step.state) {
+              el.value = step.displayValue;
+              el.setSelectionRange(step.selectionStart, step.selectionEnd);
+            }
+          }}
           onPaste={(e) => {
             // A link broken across lines arrives whole, as in Chrome (see pastedText). Left to the
             // text field, the line breaks go but the padding around them stays, inside the link.
@@ -694,19 +772,82 @@ function AddressRow({ s }: { s: ShellState }) {
             e.preventDefault();
             const el = e.currentTarget as HTMLInputElement;
             const clean = pastedText(text);
+            acRef.current = null;
+            suppressRef.current = true;
             // As typing: it can be undone, and it raises input like any other edit.
             if (!document.execCommand('insertText', false, clean)) {
               el.setRangeText(clean, el.selectionStart ?? el.value.length, el.selectionEnd ?? el.value.length, 'end');
+              prevTypedRef.current = el.value;
               typing.value = el.value;
             }
+            suppressRef.current = false;
           }}
-          onBlur={() => (typing.value = null)}
+          onBlur={() => {
+            acRef.current = null;
+            prevTypedRef.current = '';
+            suppressRef.current = false;
+            composingRef.current = false;
+            typing.value = null;
+          }}
           onKeyDown={(e) => {
             const el = e.currentTarget as HTMLInputElement;
+            if (e.key === 'Backspace' || e.key === 'Delete') {
+              const start = el.selectionStart ?? el.value.length;
+              const end = el.selectionEnd ?? el.value.length;
+              const willDelete =
+                el.value.length > 0 &&
+                (start !== end || (e.key === 'Backspace' ? start > 0 : start < el.value.length));
+              if (willDelete) suppressRef.current = true;
+              acRef.current = null;
+              return;
+            }
+            suppressRef.current = false;
+            if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !watchActive && !composingRef.current && !e.altKey && !e.ctrlKey && !e.metaKey) {
+              const baseTyped = hasSuggestionSelection(el) ? acRef.current!.typed : el.value;
+              const next = cycleInlineAutocomplete(
+                hasSuggestionSelection(el) ? acRef.current : null,
+                baseTyped,
+                e.key === 'ArrowDown' ? 1 : -1,
+                s.autocomplete,
+              );
+              if (next) {
+                e.preventDefault();
+                acRef.current = next.state;
+                prevTypedRef.current = next.state.typed;
+                typing.value = next.displayValue;
+                el.value = next.displayValue;
+                el.setSelectionRange(next.selectionStart, next.selectionEnd);
+                return;
+              }
+            }
+            if (hasSuggestionSelection(el)) {
+              if (e.key === 'ArrowRight' || (e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey)) {
+                e.preventDefault();
+                acRef.current = null;
+                prevTypedRef.current = el.value;
+                el.setSelectionRange(el.value.length, el.value.length);
+                return;
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                const typed = acRef.current!.typed;
+                acRef.current = null;
+                prevTypedRef.current = typed;
+                typing.value = typed;
+                el.value = typed;
+                el.setSelectionRange(typed.length, typed.length);
+                return;
+              }
+              if (e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End') {
+                acRef.current = null;
+              }
+            }
             if (e.key === 'Enter' && el.value.trim()) {
+              acRef.current = null;
               send({ type: 'navigate', input: el.value });
               el.blur();
             } else if (e.key === 'Escape') {
+              acRef.current = null;
               el.blur();
               send({ type: 'focus-page' });
             }
