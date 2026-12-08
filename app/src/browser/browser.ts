@@ -231,6 +231,7 @@ type SpaceRuntime = {
   // Strictly per-Space sanitized visit history for local inline address-bar autocomplete
   // (never populated for incognito spaces, lent items, companion panels, or agent spaces).
   history: SavedVisit[];
+  historyVersion: number;
 };
 
 type ResolvedApp = { def: AppDef; url: string; needs: string | null; template: { id: string; name: string } | null; group: { id: string; name: string; lifecycle?: PolicyName } | null };
@@ -355,6 +356,8 @@ export class Browser {
   private lastActivity: Activity | null = null;
   // When a picture was last kept of a lent page, by item.
   private readonly pictured = new Map<string, number>();
+  // Memoized per-Space autocomplete candidate list to avoid rebuilding on every shell state push.
+  private autocompleteCache: { key: string; entries: AutocompleteEntry[] } | null = null;
 
   constructor(deps: BrowserDeps) {
     this.deps = deps;
@@ -430,7 +433,7 @@ export class Browser {
   }
 
   private restoreSpace(space: SpaceDef, saved: SavedState): SpaceRuntime {
-    const rt: SpaceRuntime = { id: space.id, tabs: [], apps: new Map(), active: null, opened: false, partition: null, extensions: new Map(), extensionWork: Promise.resolve(), muted: false, lastUsedAt: this.now(), asleep: false, dozing: false, icons: new Map(), savedCounts: new Map(), history: [] };
+    const rt: SpaceRuntime = { id: space.id, tabs: [], apps: new Map(), active: null, opened: false, partition: null, extensions: new Map(), extensionWork: Promise.resolve(), muted: false, lastUsedAt: this.now(), asleep: false, dozing: false, icons: new Map(), savedCounts: new Map(), history: [], historyVersion: 0 };
     this.spaces.set(space.id, rt);
     if (!space.incognito && !this.certs.has(space.id)) {
       const rawEntries = Object.entries(saved.certificates?.[space.id] ?? {});
@@ -443,6 +446,7 @@ export class Browser {
     if (!s || space.incognito) return rt;
     rt.muted = Boolean(s.muted);
     rt.history = ownerOfSpace(space.id) ? [] : sanitizeSavedHistory(s.history);
+    if (rt.history.length) rt.historyVersion += 1;
     for (const [appId, icon] of Object.entries(s.icons ?? {})) if (typeof icon === 'string') rt.icons.set(appId, icon);
     for (const [appId, c] of Object.entries(s.counts ?? {})) {
       if (c && typeof c.n === 'number' && Number.isFinite(c.n) && c.n > 0 && typeof c.at === 'number') {
@@ -2120,7 +2124,7 @@ export class Browser {
     const agent = this.agents.get(agentId);
     if (!agent || !hasOwnSpace(agent.def)) return null;
     const space = ownSpaceId(agentId);
-    if (!this.spaces.has(space)) this.spaces.set(space, { id: space, tabs: [], apps: new Map(), active: null, opened: false, partition: null, extensions: new Map(), extensionWork: Promise.resolve(), muted: false, lastUsedAt: this.now(), asleep: false, dozing: false, icons: new Map(), savedCounts: new Map(), history: [] });
+    if (!this.spaces.has(space)) this.spaces.set(space, { id: space, tabs: [], apps: new Map(), active: null, opened: false, partition: null, extensions: new Map(), extensionWork: Promise.resolve(), muted: false, lastUsedAt: this.now(), asleep: false, dozing: false, icons: new Map(), savedCounts: new Map(), history: [], historyVersion: 0 });
     const had = this.grants.get(ownGrantId(agentId));
     if (had) return had;
     const now = this.now();
@@ -3548,7 +3552,10 @@ export class Browser {
       if (!this.spaces.has(space.id)) this.restoreSpace(space, this.deps.state.data);
       else if (space.incognito) {
         const rt = this.spaces.get(space.id);
-        if (rt && rt.history.length) rt.history = [];
+        if (rt && rt.history.length) {
+          rt.history = [];
+          rt.historyVersion += 1;
+        }
       }
     }
     for (const id of [...this.spaces.keys()]) {
@@ -5926,7 +5933,10 @@ export class Browser {
     const rt = this.spaces.get(item.spaceId);
     if (!rt) return;
     const next = recordVisit(rt.history, url, this.now());
-    if (next !== rt.history) rt.history = next;
+    if (next !== rt.history) {
+      rt.history = next;
+      rt.historyVersion += 1;
+    }
   }
 
   private autocompleteView(space: SpaceDef | null, rt: SpaceRuntime | null): AutocompleteEntry[] {
@@ -5949,8 +5959,14 @@ export class Browser {
       const url = item.url || item.snapshot?.url || '';
       if (url) tabs.push(url);
     }
+    const now = this.now();
+    const hourBucket = Math.floor(now / 3_600_000);
+    const key = `${space.id}\x1f${space.incognito ? 1 : 0}\x1f${rt.historyVersion}\x1f${hourBucket}\x1f${apps.join('\x1e')}\x1f${tabs.join('\x1e')}`;
+    if (this.autocompleteCache?.key === key) return this.autocompleteCache.entries;
     const history = space.incognito ? [] : rt.history;
-    return autocompleteCandidates({ apps, tabs, history, now: this.now() });
+    const entries = autocompleteCandidates({ apps, tabs, history, now });
+    this.autocompleteCache = { key, entries };
+    return entries;
   }
 
   shellState(): ShellState {

@@ -20,14 +20,30 @@ import { StateStore, emptyState } from '../../src/browser/state.ts';
 import { STAGE, agentConfig, agentHarness } from './agent-harness.ts';
 import { FakeEngine, type FakeView } from './fake-engine.ts';
 
-test('sanitizeHistoryUrl strips query and hash, normalizes bare origins, and rejects unsafe URLs', () => {
+test('sanitizeHistoryUrl strips query, hash, and path-borne secrets, normalizes bare origins, and rejects unsafe URLs', () => {
   assert.equal(sanitizeHistoryUrl('https://Example.COM/'), 'https://example.com');
   assert.equal(sanitizeHistoryUrl('https://example.com/?token=secret#frag'), 'https://example.com');
+  assert.equal(sanitizeHistoryUrl('https://docs.contoso.test/runbooks?view=compact#sec2'), 'https://docs.contoso.test/runbooks');
+  assert.equal(sanitizeHistoryUrl('https://example.com/blog/2026-12-07-bulkhead-release'), 'https://example.com/blog/2026-12-07-bulkhead-release');
+  assert.equal(sanitizeHistoryUrl('http://192.168.1.10:8080/admin?k=1'), 'http://192.168.1.10:8080/admin');
+
+  // Path-borne secrets, matrix params, encoded query smuggling, webhooks, and token segments
+  // must downgrade to bare origin so secrets never land on disk or in autocomplete.
   assert.equal(
     sanitizeHistoryUrl('https://portal.contoso.test/oauth/callback?code=abc123&state=xyz#id_token=jwt'),
-    'https://portal.contoso.test/oauth/callback',
+    'https://portal.contoso.test',
   );
-  assert.equal(sanitizeHistoryUrl('http://192.168.1.10:8080/admin?k=1'), 'http://192.168.1.10:8080/admin');
+  assert.equal(sanitizeHistoryUrl('https://example.com/;jsessionid=ABCDEF1234567890'), 'https://example.com');
+  assert.equal(sanitizeHistoryUrl('https://example.com/app;jsessionid=ABCDEF1234567890/home'), 'https://example.com');
+  assert.equal(sanitizeHistoryUrl('https://example.com/reset-password/7f3c9a1b2c3d4e5f6a7b8c9d'), 'https://example.com');
+  assert.equal(sanitizeHistoryUrl('https://hooks.slack.com/services/T000/B000/XXXX1234567890ABCD'), 'https://hooks.slack.com');
+  assert.equal(sanitizeHistoryUrl('https://example.com/path%3Ftoken%3Dabc'), 'https://example.com');
+  assert.equal(sanitizeHistoryUrl('https://example.com/path%23fragment-secret'), 'https://example.com');
+  assert.equal(sanitizeHistoryUrl('https://example.com/magic/one-time-signin'), 'https://example.com');
+  assert.equal(sanitizeHistoryUrl('https://example.com/invite/org-member'), 'https://example.com');
+  assert.equal(sanitizeHistoryUrl('https://example.com/doc/a1b2c3d4-e5f6-7890-abcd-ef1234567890'), 'https://example.com');
+  assert.equal(sanitizeHistoryUrl('https://example.com/s/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0'), 'https://example.com');
+  assert.equal(sanitizeHistoryUrl('https://example.com/share/7f3c9a1b2c3d4e5f'), 'https://example.com');
 
   // Embedded userinfo must be rejected.
   assert.equal(sanitizeHistoryUrl('https://user:pass@example.com/path'), null);
@@ -312,9 +328,13 @@ test('Browser enforces strict per-Space autocomplete isolation, secret stripping
     browser1.start();
     await run1({ type: 'stage', rect: STAGE });
 
-    // Space A (sp-a, Contoso): navigate to a URL containing OAuth query + hash secrets, then close the tab.
+    // Space A (sp-a, Contoso): navigate to benign path + query/hash secrets + path-borne secrets.
     await run1({ type: 'select-space', id: 'sp-a' });
-    await run1({ type: 'new-tab', url: 'https://auth.contoso.test/callback?code=TOPSECRET&state=abc#access_token=JWT123' });
+    await run1({ type: 'new-tab', url: 'https://docs.contoso.test/runbooks?code=TOPSECRET&state=abc#access_token=JWT123' });
+    await run1({ type: 'new-tab', url: 'https://hooks.slack.com/services/T000/B000/XXXX1234567890ABCD' });
+    await run1({ type: 'new-tab', url: 'https://reset.contoso.test/reset-password/7f3c9a1b2c3d4e5f6a7b8c9d' });
+    await run1({ type: 'new-tab', url: 'https://matrix.contoso.test/;jsessionid=ABCDEF1234567890' });
+    await run1({ type: 'new-tab', url: 'https://smuggle.contoso.test/path%3Ftoken%3Dabc' });
     now += 1000;
     // Also simulate a failed load that must NOT enter visit history.
     await run1({ type: 'new-tab', url: 'https://ok.contoso.test/' });
@@ -323,13 +343,20 @@ test('Browser enforces strict per-Space autocomplete isolation, secret stripping
     failingView.emit('load-failed', { url: 'https://unreachable.contoso.test/fail', code: -105, description: 'ERR_NAME_NOT_RESOLVED' });
     failingView.emit('navigated', { url: 'https://unreachable.contoso.test/fail', canGoBack: false, canGoForward: false }, false);
 
-    // Space A autocomplete has Contoso apps + stripped auth.contoso.test/callback, and NO secrets or failed loads.
+    // Space A autocomplete has Contoso apps + sanitized paths/origins, and ZERO secrets or failed loads.
     const acA = browser1.shellState().autocomplete;
+    // Memoization check: repeated shellState() with no mutations returns the exact cached array reference.
+    assert.equal(browser1.shellState().autocomplete, acA, 'autocompleteView should be memoized when inputs are unchanged');
     const acAJson = JSON.stringify(acA);
-    assert.ok(acA.some((e) => e.url === 'https://auth.contoso.test/callback'));
+    assert.ok(acA.some((e) => e.url === 'https://docs.contoso.test/runbooks'));
+    assert.ok(acA.some((e) => e.url === 'https://hooks.slack.com'));
     assert.ok(acA.some((e) => e.url === 'https://mail.contoso.test'));
     assert.equal(acAJson.includes('TOPSECRET'), false);
     assert.equal(acAJson.includes('JWT123'), false);
+    assert.equal(acAJson.includes('XXXX1234567890ABCD'), false);
+    assert.equal(acAJson.includes('7f3c9a1b2c3d4e5f6a7b8c9d'), false);
+    assert.equal(acAJson.includes('jsessionid'), false);
+    assert.equal(acAJson.includes('%3Ftoken'), false);
     assert.equal(acAJson.includes('unreachable.contoso.test'), false);
 
     // Switch to Space B (sp-b, Fabrikam): MUST contain ZERO Contoso apps, tabs, or history!
@@ -354,10 +381,11 @@ test('Browser enforces strict per-Space autocomplete isolation, secret stripping
     assert.equal(JSON.stringify(acIncog).includes('contoso.test'), false);
     assert.equal(JSON.stringify(acIncog).includes('fabrikam.test'), false);
 
-    // Close the Space A tab so auth.contoso.test survives ONLY via persisted per-Space history.
+    // Close the Space A tabs so docs.contoso.test/runbooks survives ONLY via persisted per-Space history.
     await run1({ type: 'select-space', id: 'sp-a' });
-    const firstTabId = browser1.shellState().tabs[0]!.id;
-    await run1({ type: 'close-item', id: firstTabId });
+    for (const t of browser1.shellState().tabs) {
+      await run1({ type: 'close-item', id: t.id });
+    }
 
     // Shut down and inspect state.json on disk.
     await browser1.shutdown();
@@ -368,10 +396,15 @@ test('Browser enforces strict per-Space autocomplete isolation, secret stripping
     const histBRaw = JSON.stringify(disk.spaces['sp-b']?.history ?? []);
     assert.equal(histARaw.includes('TOPSECRET'), false, 'query secret must never be written to Space A history');
     assert.equal(histARaw.includes('JWT123'), false, 'hash secret must never be written to Space A history');
+    assert.equal(histARaw.includes('XXXX1234567890ABCD'), false, 'webhook token must never be written to Space A history');
+    assert.equal(histARaw.includes('7f3c9a1b2c3d4e5f6a7b8c9d'), false, 'reset token must never be written to Space A history');
+    assert.equal(histARaw.includes('jsessionid'), false, 'matrix session param must never be written to Space A history');
+    assert.equal(histARaw.includes('%3Ftoken'), false, 'encoded query must never be written to Space A history');
     assert.equal(histARaw.includes('?'), false, 'query strings must never be written to Space A history');
     assert.equal(histARaw.includes('#'), false, 'hash fragments must never be written to Space A history');
     assert.equal(histARaw.includes('unreachable.contoso.test'), false, 'failed loads must never enter Space A history');
-    assert.ok(histARaw.includes('https://auth.contoso.test/callback'), 'sanitized Space A visit should persist');
+    assert.ok(histARaw.includes('https://docs.contoso.test/runbooks'), 'sanitized Space A visit should persist');
+    assert.ok(histARaw.includes('"https://hooks.slack.com"'), 'webhook origin should persist without secret path');
     assert.equal(histBRaw.includes('FABSECRET'), false, 'query secret must never be written to Space B history');
     assert.equal(histBRaw.includes('contoso.test'), false, 'Space A visits must never be written to Space B history');
     assert.ok(histBRaw.includes('https://billing.fabrikam.test/invoices'), 'sanitized Space B visit should persist');
@@ -399,7 +432,7 @@ test('Browser enforces strict per-Space autocomplete isolation, secret stripping
     await run2({ type: 'stage', rect: STAGE });
     await run2({ type: 'select-space', id: 'sp-a' });
     assert.ok(
-      browser2.shellState().autocomplete.some((e) => e.url === 'https://auth.contoso.test/callback'),
+      browser2.shellState().autocomplete.some((e) => e.url === 'https://docs.contoso.test/runbooks'),
       'Space A visit history should survive restart',
     );
     await run2({ type: 'select-space', id: 'sp-b' });
@@ -477,7 +510,8 @@ test('Browser excludes companion panel navigations from Space history and clears
   assert.equal(histRaw.includes('help.companion.test'), false, 'regular companion panel must not enter Space history');
   assert.equal(histRaw.includes('priv.companion.test'), false, 'incognito companion panel must not enter Space history');
 
-  // Flip sp-a to incognito in config: in-memory history must be cleared immediately and omitted on save.
+  // Flip sp-a to incognito in config: in-memory history must be cleared immediately and NOT
+  // resurrect even if sp-a is later flipped back to non-incognito (kills mutant M3).
   const nextCfg = structuredClone(h.cfg.config);
   nextCfg.spaces.find((s) => s.id === 'sp-a')!.incognito = true;
   h.cfg.config = nextCfg;
@@ -495,5 +529,88 @@ test('Browser excludes companion panel navigations from Space history and clears
   );
   h.browser.save({ final: true });
   assert.equal(h.state.data.spaces['sp-a'], undefined);
+
+  // Also navigate while incognito, close the tab, then flip sp-a back to non-incognito:
+  // neither pre-incognito history (M3) nor visits during incognito (M2) may appear in memory or on disk.
+  const incogTab = await h.open('https://secret-while-incog.test/page');
+  await h.run({ type: 'close-item', id: incogTab });
+  const restoredCfg = structuredClone(h.cfg.config);
+  restoredCfg.spaces.find((s) => s.id === 'sp-a')!.incognito = false;
+  h.cfg.config = restoredCfg;
+  h.browser.configChanged();
+  await h.settle();
+
+  const acAfterRestore = JSON.stringify(h.browser.shellState().autocomplete);
+  assert.equal(acAfterRestore.includes('normal.contoso.test'), false, 'cleared history must not resurrect when flipping back from incognito');
+  assert.equal(acAfterRestore.includes('secret-while-incog.test'), false, 'visits made while incognito must never be recorded into rt.history');
+  h.browser.save({ final: true });
+  const savedSpaces = h.state.data.spaces;
+  const savedHistAfter = JSON.stringify(savedSpaces['sp-a']?.history ?? []);
+  assert.equal(savedHistAfter.includes('normal.contoso.test'), false, 'cleared history must not be persisted after flipping back');
+  assert.equal(savedHistAfter.includes('secret-while-incog.test'), false, 'incognito visits must not be persisted after flipping back');
   await h.browser.shutdown();
+});
+
+test('Browser sanitizes dirty or legacy state.json history entries on restore and re-save', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bulkhead-ac-dirty-'));
+  try {
+    const stateFile = path.join(dir, 'state.json');
+    const dirtyState = {
+      ...emptyState(),
+      spaces: {
+        'sp-a': {
+          tabs: [],
+          apps: {},
+          history: [
+            { url: 'https://clean-on-load.test/docs?code=DISKSECRET#frag', at: 1000, count: 2 },
+            { url: 'https://hooks.slack.com/services/T000/B000/XXXX1234567890ABCD', at: 1100, count: 1 },
+            { url: 'https://example.com/;jsessionid=ABCDEF1234567890', at: 1200, count: 1 },
+            { url: 'javascript:alert(1)', at: 1300, count: 5 },
+            { url: 'https://user:pass@bad.test/secret', at: 1400, count: 3 },
+          ],
+        },
+      },
+    };
+    fs.writeFileSync(stateFile, JSON.stringify(dirtyState));
+
+    const store = new StateStore({ file: stateFile });
+    store.load();
+    const browser = new Browser({
+      engine: new FakeEngine(),
+      config: { config: agentConfig(), blockedBy: null, update() {}, replaceBrokenFile() {} },
+      state: store,
+      extensions: { resolve: async () => null },
+      ui: { confirm: async () => true, contextMenu() {} },
+      build: { version: '0.0.0', commit: 'test', builtAt: '2026-01-01T00:00:00Z', channel: 'test' },
+      log() {},
+      now: () => 5_000,
+    });
+    browser.start();
+    await browser.dispatch({ type: 'stage', rect: STAGE });
+    await browser.dispatch({ type: 'select-space', id: 'sp-a' });
+    await browser.settle();
+
+    const ac = browser.shellState().autocomplete;
+    const acJson = JSON.stringify(ac);
+    assert.ok(ac.some((e) => e.url === 'https://clean-on-load.test/docs'));
+    assert.ok(ac.some((e) => e.url === 'https://hooks.slack.com'));
+    assert.ok(ac.some((e) => e.url === 'https://example.com'));
+    assert.equal(acJson.includes('DISKSECRET'), false);
+    assert.equal(acJson.includes('XXXX1234567890ABCD'), false);
+    assert.equal(acJson.includes('jsessionid'), false);
+    assert.equal(acJson.includes('javascript:'), false);
+    assert.equal(acJson.includes('user:pass'), false);
+
+    await browser.shutdown();
+    store.flush();
+    const rewritten = fs.readFileSync(stateFile, 'utf8');
+    assert.equal(rewritten.includes('DISKSECRET'), false);
+    assert.equal(rewritten.includes('XXXX1234567890ABCD'), false);
+    assert.equal(rewritten.includes('jsessionid'), false);
+    assert.equal(rewritten.includes('javascript:'), false);
+    assert.equal(rewritten.includes('user:pass'), false);
+    assert.ok(rewritten.includes('https://clean-on-load.test/docs'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

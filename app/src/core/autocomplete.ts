@@ -4,8 +4,10 @@
 // Security & privacy invariants:
 // - Accepts only http:// and https:// URLs.
 // - Rejects URLs with embedded userinfo (user:pass@) and control/format/whitespace characters.
-// - Strips ?query and #hash completely before persisting or suggesting from history so OAuth
-//   codes, session tokens, and magic links never land on disk.
+// - Strips ?query and #hash completely, strips path-borne secrets (matrix params like ;jsessionid,
+//   encoded query/delimiter smuggling like %3F/%23/%3B/%3D, sensitive auth/webhook/invite/reset
+//   paths, and high-entropy/token-like path segments) down to bare origin, and never stores page
+//   titles so OAuth codes, session tokens, webhooks, and magic links never land on disk.
 // - Ranks strictly within one Space's own candidates: promoted Apps > open/sleeping tabs >
 //   frecency-ranked per-Space visit history, with host-first completion before deeper paths.
 
@@ -46,6 +48,63 @@ const FORMAT_CHAR = /\p{Cf}/u;
 const HTTP_SCHEME = /^https?:\/\//i;
 const DISALLOWED_SCHEME = /^(javascript|data|file|about|vbscript|blob|chrome|devtools|view-source):/i;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const ENCODED_DELIM = /%(?:3f|23|3b|3d)/i;
+const SENSITIVE_PATH_SEGMENT =
+  /^(?:services|webhooks?|reset|reset[-_]?password|password[-_]?reset|forgot[-_]?password|magic|magic[-_]?link|invites?|invitations?|accept[-_]?invite|oauth2?|callback|sso|saml|verify[-_]?email|confirm[-_]?email|email[-_]?verify|activate|unsubscribe|tokens?|sessions?|signin[-_]?link|login[-_]?link|auth[-_]?callback|one[-_]?time|ott|otp)$/i;
+const UUID_SEGMENT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const JWT_LIKE_SEGMENT = /^[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/;
+
+function isTokenLikeSegment(rawSegment: string): boolean {
+  if (!rawSegment) return false;
+  if (rawSegment.includes(';') || rawSegment.includes('=') || ENCODED_DELIM.test(rawSegment)) return true;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawSegment);
+  } catch {
+    return true;
+  }
+  if (/[;=/?#]/.test(decoded)) return true;
+  if (UUID_SEGMENT.test(decoded) || JWT_LIKE_SEGMENT.test(decoded)) return true;
+
+  // Check contiguous runs without hyphens:
+  // - >= 16 hex chars, OR
+  // - >= 16 [A-Za-z0-9_] chars mixing letters and digits, OR
+  // - >= 24 [A-Za-z0-9_] chars mixing uppercase and lowercase (random base64url/webhook token).
+  const runs = decoded.split(/[^A-Za-z0-9_]+/);
+  for (const run of runs) {
+    if (run.length >= 16 && /^[0-9a-f]+$/i.test(run)) return true;
+    if (run.length >= 16 && /[A-Za-z]/.test(run) && /[0-9]/.test(run)) return true;
+    if (run.length >= 24 && /[A-Z]/.test(run) && /[a-z]/.test(run)) return true;
+  }
+
+  // Hyphenated token (e.g. 7f3c-9a1b-2c3d-4e5f or T000-B000-XXXX1234):
+  // >= 16 chars of [A-Za-z0-9_-] mixing letters and digits where at least 2 hyphen-separated
+  // parts themselves mix letters and digits (preserves ordinary date slugs like 2026-12-07-release-notes).
+  if (decoded.length >= 16 && /^[A-Za-z0-9_-]+$/.test(decoded) && /[A-Za-z]/.test(decoded) && /[0-9]/.test(decoded)) {
+    const parts = decoded.split('-').filter(Boolean);
+    const mixedParts = parts.filter((p) => /[A-Za-z]/.test(p) && /[0-9]/.test(p));
+    if (mixedParts.length >= 2) return true;
+  }
+
+  return false;
+}
+
+function hasPathSecret(pathname: string): boolean {
+  if (!pathname || pathname === '/') return false;
+  if (pathname.includes(';') || ENCODED_DELIM.test(pathname)) return true;
+  const segments = pathname.split('/').filter(Boolean);
+  for (const seg of segments) {
+    if (isTokenLikeSegment(seg)) return true;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(seg);
+    } catch {
+      return true;
+    }
+    if (SENSITIVE_PATH_SEGMENT.test(decoded)) return true;
+  }
+  return false;
+}
 
 const SOURCE_BASE: Record<AutocompleteSource, number> = {
   app: 3_000_000,
@@ -65,7 +124,10 @@ function hasAuthorityAt(url: string): boolean {
 // Sanitizes a URL for per-Space visit history & autocomplete:
 // - Strictly http:// or https://
 // - Rejects userinfo (user:pass@), control chars, whitespace, and Unicode Cf format chars
-// - Strips ?query and #hash completely (no tokens, OAuth codes, or magic links)
+// - Strips ?query and #hash completely
+// - Downgrades to bare origin when the path carries matrix params (;jsessionid), encoded
+//   query/fragment/param delimiters (%3F/%23/%3B/%3D), sensitive auth/webhook/reset/magic/invite
+//   segments, or token-like segments (UUIDs, JWTs, hex/alphanumeric credentials)
 // - Normalizes bare-origin trailing slash (https://example.com/ -> https://example.com)
 export function sanitizeHistoryUrl(raw: string): string | null {
   if (typeof raw !== 'string') return null;
@@ -79,7 +141,7 @@ export function sanitizeHistoryUrl(raw: string): string | null {
     if (parsed.username || parsed.password || hasAuthorityAt(trimmed)) return null;
     parsed.search = '';
     parsed.hash = '';
-    const href = parsed.pathname === '/' ? parsed.origin : parsed.href;
+    const href = parsed.pathname === '/' || hasPathSecret(parsed.pathname) ? parsed.origin : parsed.href;
     if (href.length > MAX_HISTORY_URL) return null;
     return href;
   } catch {
