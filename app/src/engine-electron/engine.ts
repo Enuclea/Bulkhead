@@ -1539,15 +1539,18 @@ export class ElectronEngine implements Engine {
             if (!owner.isDestroyed()) owner.emit('open', { url: details.url, kind: 'popup', background: false, view: null });
             return cwc;
           }
-          // The engine made the page already (options.webContents), so it keeps window.opener.
+          // The engine made the page already (options.webContents). Only treat it as linked to its
+          // opener when Chromium actually kept a live window.opener frame (noopener / modern
+          // target="_blank" / ⌘-click leaves child.wc.opener === null).
           const view = new WebContentsView({ webContents: (options as { webContents?: WebContents }).webContents, webPreferences: mergedPrefs });
           const child = this.wire(rec, view);
           child.volume = owner.volume;
           if (owner.guard) this.guard(child, owner.guard);
           rec.extensions.noteOpened(wc, child.wc, details.url);
           const click = owner.lastClick && Date.now() - owner.lastClick.at < 1500 ? { meta: owner.lastClick.meta, shift: owner.lastClick.shift } : undefined;
+          const linked = child.wc.opener !== null;
           if (owner.isDestroyed()) setImmediate(() => child.wc.close());
-          else owner.emit('open', { url: details.url, kind: 'tab', background: details.disposition === 'background-tab', modifiers: click, view: child });
+          else owner.emit('open', { url: details.url, kind: 'tab', background: details.disposition === 'background-tab', modifiers: click, view: child, linked });
           return child.wc;
         },
       };
