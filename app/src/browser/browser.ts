@@ -29,6 +29,7 @@ import * as layoutOps from '../core/layout.ts';
 import { abbreviation, railOrder, spaceById } from '../core/layout.ts';
 import { decide, protections, resolvePolicy, timesFor, POLICY_LABELS, fmtMin, type Clock, type LifeState } from '../core/lifecycle.ts';
 import { hostOf, isAllowedUrl, toUrl, validateAppUrl, validateTemplateAppUrl } from '../core/address.ts';
+import { autocompleteCandidates, recordVisit, sanitizeSavedHistory, type AutocompleteEntry, type SavedVisit } from '../core/autocomplete.ts';
 import { certificateDay, hexFingerprint, isPrivateCertServer, maySetAside, serverOf, whatIsWrong } from '../core/certificates.ts';
 import { fileSize, freeName } from '../core/files.ts';
 import { extensionsFor, resolveDefaults, MAX_ICON, type Resolved } from '../config/schema.ts';
@@ -227,6 +228,10 @@ type SpaceRuntime = {
   icons: Map<string, string>;
   // Last-known unread counts for non-incognito spaces (shown stale before live / under pressure).
   savedCounts: Map<string, SavedCount>;
+  // Strictly per-Space sanitized visit history for local inline address-bar autocomplete
+  // (never populated for incognito spaces, lent items, companion panels, or agent spaces).
+  history: SavedVisit[];
+  historyVersion: number;
 };
 
 type ResolvedApp = { def: AppDef; url: string; needs: string | null; template: { id: string; name: string } | null; group: { id: string; name: string; lifecycle?: PolicyName } | null };
@@ -351,6 +356,8 @@ export class Browser {
   private lastActivity: Activity | null = null;
   // When a picture was last kept of a lent page, by item.
   private readonly pictured = new Map<string, number>();
+  // Memoized per-Space autocomplete candidate list to avoid rebuilding on every shell state push.
+  private autocompleteCache: { key: string; entries: AutocompleteEntry[] } | null = null;
 
   constructor(deps: BrowserDeps) {
     this.deps = deps;
@@ -426,7 +433,7 @@ export class Browser {
   }
 
   private restoreSpace(space: SpaceDef, saved: SavedState): SpaceRuntime {
-    const rt: SpaceRuntime = { id: space.id, tabs: [], apps: new Map(), active: null, opened: false, partition: null, extensions: new Map(), extensionWork: Promise.resolve(), muted: false, lastUsedAt: this.now(), asleep: false, dozing: false, icons: new Map(), savedCounts: new Map() };
+    const rt: SpaceRuntime = { id: space.id, tabs: [], apps: new Map(), active: null, opened: false, partition: null, extensions: new Map(), extensionWork: Promise.resolve(), muted: false, lastUsedAt: this.now(), asleep: false, dozing: false, icons: new Map(), savedCounts: new Map(), history: [], historyVersion: 0 };
     this.spaces.set(space.id, rt);
     if (!space.incognito && !this.certs.has(space.id)) {
       const rawEntries = Object.entries(saved.certificates?.[space.id] ?? {});
@@ -438,6 +445,8 @@ export class Browser {
     // An incognito space keeps its layout and nothing else.
     if (!s || space.incognito) return rt;
     rt.muted = Boolean(s.muted);
+    rt.history = ownerOfSpace(space.id) ? [] : sanitizeSavedHistory(s.history);
+    if (rt.history.length) rt.historyVersion += 1;
     for (const [appId, icon] of Object.entries(s.icons ?? {})) if (typeof icon === 'string') rt.icons.set(appId, icon);
     for (const [appId, c] of Object.entries(s.counts ?? {})) {
       if (c && typeof c.n === 'number' && Number.isFinite(c.n) && c.n > 0 && typeof c.at === 'number') {
@@ -713,7 +722,8 @@ export class Browser {
           if (item.visible) this.focusActive();
         }
       }
-      if (nav.url !== item.nav.url) {
+      const urlChanged = nav.url !== item.nav.url;
+      if (urlChanged) {
         item.interacted = false;
         item.signInTried = null;
         // What was found was on the page that's gone.
@@ -722,6 +732,7 @@ export class Browser {
       item.nav = nav;
       item.url = nav.url === 'about:blank' ? '' : nav.url;
       if (/^https?:\/\//i.test(item.url)) item.lastWebUrl = item.url;
+      if (item.url && !item.failedLoad && (urlChanged || freshDocument)) this.recordSpaceVisit(item, item.url);
       item.navDirty = true;
       // The engine says where the tab is once more when a load ends, a failed one too: that
       // mustn't wipe the reason the page isn't there.
@@ -2113,7 +2124,7 @@ export class Browser {
     const agent = this.agents.get(agentId);
     if (!agent || !hasOwnSpace(agent.def)) return null;
     const space = ownSpaceId(agentId);
-    if (!this.spaces.has(space)) this.spaces.set(space, { id: space, tabs: [], apps: new Map(), active: null, opened: false, partition: null, extensions: new Map(), extensionWork: Promise.resolve(), muted: false, lastUsedAt: this.now(), asleep: false, dozing: false, icons: new Map(), savedCounts: new Map() });
+    if (!this.spaces.has(space)) this.spaces.set(space, { id: space, tabs: [], apps: new Map(), active: null, opened: false, partition: null, extensions: new Map(), extensionWork: Promise.resolve(), muted: false, lastUsedAt: this.now(), asleep: false, dozing: false, icons: new Map(), savedCounts: new Map(), history: [], historyVersion: 0 });
     const had = this.grants.get(ownGrantId(agentId));
     if (had) return had;
     const now = this.now();
@@ -3537,7 +3548,16 @@ export class Browser {
     // else is looked at.
     this.syncAgents();
     const ids = new Set(this.config.spaces.map((s) => s.id));
-    for (const space of this.config.spaces) if (!this.spaces.has(space.id)) this.restoreSpace(space, this.deps.state.data);
+    for (const space of this.config.spaces) {
+      if (!this.spaces.has(space.id)) this.restoreSpace(space, this.deps.state.data);
+      else if (space.incognito) {
+        const rt = this.spaces.get(space.id);
+        if (rt && rt.history.length) {
+          rt.history = [];
+          rt.historyVersion += 1;
+        }
+      }
+    }
     for (const id of [...this.spaces.keys()]) {
       // An agent's own space isn't in the config: it lasts as long as its agent does.
       if (ids.has(id) || this.agents.has(ownerOfSpace(id) ?? '')) continue;
@@ -5193,7 +5213,7 @@ export class Browser {
         const savedCount = rt.savedCounts.get(a.def.id);
         if (savedCount && savedCount.n > 0) counts[a.def.id] = savedCount;
       }
-      saved[rt.id] = { active: rt.active, tabs: rt.tabs.map((id) => this.items.get(id)).filter((i): i is Item => Boolean(i)).map(toSaved), apps, ...(rt.muted ? { muted: true } : {}), ...(Object.keys(icons).length ? { icons } : {}), ...(Object.keys(counts).length ? { counts } : {}) };
+      saved[rt.id] = { active: rt.active, tabs: rt.tabs.map((id) => this.items.get(id)).filter((i): i is Item => Boolean(i)).map(toSaved), apps, ...(rt.muted ? { muted: true } : {}), ...(Object.keys(icons).length ? { icons } : {}), ...(Object.keys(counts).length ? { counts } : {}), ...(!ownerOfSpace(rt.id) && rt.history.length ? { history: rt.history } : {}) };
     }
     data.spaces = saved;
     data.closed = this.closed.filter((c) => !spaceById(this.config, c.spaceId)?.incognito);
@@ -5906,6 +5926,49 @@ export class Browser {
     return buildCountViews(candidates);
   }
 
+  private recordSpaceVisit(item: Item, url: string): void {
+    if (!url || item.grant || item.side || item.kind === 'companion' || ownerOfSpace(item.spaceId)) return;
+    const space = spaceById(this.config, item.spaceId);
+    if (!space || space.incognito) return;
+    const rt = this.spaces.get(item.spaceId);
+    if (!rt) return;
+    const next = recordVisit(rt.history, url, this.now());
+    if (next !== rt.history) {
+      rt.history = next;
+      rt.historyVersion += 1;
+    }
+  }
+
+  private autocompleteView(space: SpaceDef | null, rt: SpaceRuntime | null): AutocompleteEntry[] {
+    if (this.watch || !space || !rt || ownerOfSpace(space.id)) return [];
+    const apps: string[] = [];
+    for (const a of this.appsOf(space)) {
+      if (a.needs) continue;
+      if (a.url) apps.push(a.url);
+      const itemId = rt.apps.get(a.def.id);
+      const item = itemId ? this.items.get(itemId) : null;
+      if (item && !item.grant) {
+        const liveUrl = item.url || item.snapshot?.url || '';
+        if (liveUrl) apps.push(liveUrl);
+      }
+    }
+    const tabs: string[] = [];
+    for (const id of rt.tabs) {
+      const item = this.items.get(id);
+      if (!item || item.grant || item.failedLoad) continue;
+      const url = item.url || item.snapshot?.url || '';
+      if (url) tabs.push(url);
+    }
+    const now = this.now();
+    const hourBucket = Math.floor(now / 3_600_000);
+    const key = `${space.id}\x1f${space.incognito ? 1 : 0}\x1f${rt.historyVersion}\x1f${hourBucket}\x1f${apps.join('\x1e')}\x1f${tabs.join('\x1e')}`;
+    if (this.autocompleteCache?.key === key) return this.autocompleteCache.entries;
+    const history = space.incognito ? [] : rt.history;
+    const entries = autocompleteCandidates({ apps, tabs, history, now });
+    this.autocompleteCache = { key, entries };
+    return entries;
+  }
+
   shellState(): ShellState {
     const now = this.now();
     const config = this.config;
@@ -6086,6 +6149,7 @@ export class Browser {
       notice: this.notice,
       focusAddress: this.focusAddress,
       focusShell: this.focusShell,
+      autocomplete: this.autocompleteView(space ?? null, rt ?? null),
       statusUrl: this.statusUrl,
       colors: layoutOps.SPACE_COLORS,
     };

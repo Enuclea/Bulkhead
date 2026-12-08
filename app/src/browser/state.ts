@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { NavEntry } from '../engine/engine.ts';
 import type { PolicyName } from '../core/types.ts';
+import type { SavedVisit } from '../core/autocomplete.ts';
 import type { SavedPairing, SavedStanding } from './agents.ts';
 
 export type SavedSnapshot = { entries: NavEntry[]; index: number };
@@ -24,7 +25,7 @@ export type SavedItem = {
 // been opened this session.
 export type SavedCount = { n: number; at: number };
 export type SavedMedia = { volume: number; muted: boolean };
-export type SavedSpace = { active?: string | null; tabs: SavedItem[]; apps: Record<string, SavedItem>; muted?: boolean; icons?: Record<string, string>; counts?: Record<string, SavedCount> };
+export type SavedSpace = { active?: string | null; tabs: SavedItem[]; apps: Record<string, SavedItem>; muted?: boolean; icons?: Record<string, string>; counts?: Record<string, SavedCount>; history?: SavedVisit[] };
 
 export type SavedClosed = { spaceId: string; url: string; title: string; snapshot?: SavedSnapshot; closedAt: number; why: string };
 

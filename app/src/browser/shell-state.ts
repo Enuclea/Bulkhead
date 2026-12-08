@@ -3,6 +3,7 @@
 // No Electron, no Node.
 
 import type { ActionState, Rect } from '../engine/engine.ts';
+import type { AutocompleteEntry } from '../core/autocomplete.ts';
 import type { ListenNetwork } from '../core/listen.ts';
 import type { CountFrom } from '../core/counts.ts';
 import type { AgentMode, AppMode, PolicyName } from '../core/types.ts';
@@ -488,6 +489,9 @@ export type ShellState = {
   focusAddress: number;
   // Goes up by one each time the shell itself needs the keyboard (the switcher, a region).
   focusShell: number;
+  // Strictly local inline address-bar autocomplete candidates for the active Space only
+  // (never cross-Space, empty during Watch Mode).
+  autocomplete: AutocompleteEntry[];
   statusUrl: string;
   colors: string[];
 };
