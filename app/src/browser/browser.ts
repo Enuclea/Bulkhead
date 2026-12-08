@@ -872,7 +872,7 @@ export class Browser {
         else this.load(item, request.url);
         return;
       }
-      this.adoptTab(item, request.view, request.url, !request.background);
+      this.adoptTab(item, request.view, request.url, !request.background, request.linked ?? true);
     });
     view.on('will-navigate', (request) => {
       // A companion group with `links: left`: a plain click on a link to another site opens it in
@@ -994,9 +994,10 @@ export class Browser {
     return item;
   }
 
-  // A page asked for a new tab and the engine already made the page, so it keeps its opener.
-  // It opens next to the tab that asked, in the same space.
-  private adoptTab(opener: Item, view: EngineView, url: string, activate: boolean): void {
+  // A page asked for a new tab and the engine already made the page. It opens next to the tab
+  // that asked, in the same space. Only link `family` when Chromium actually kept a live
+  // window.opener (`linked !== false`); fail-closed to true when omitted.
+  private adoptTab(opener: Item, view: EngineView, url: string, activate: boolean, linked = true): void {
     const rt = this.spaces.get(opener.spaceId);
     if (!rt) return;
     // What a lent page opens goes with it to the agent, and comes back with it. The engine has
@@ -1010,8 +1011,8 @@ export class Browser {
     const item = this.makeItem(opener.spaceId, 'tab', null, { id: `t-${this.newId()}` });
     item.url = url === 'about:blank' ? '' : url;
     item.nav = { url, canGoBack: false, canGoForward: false };
-    // It can reach its opener, and its opener it.
-    item.family = opener.family;
+    // Only pages that actually share a live window.opener can script each other.
+    if (linked) item.family = opener.family;
     if (grant) {
       item.grant = grant.id;
       item.countTainted = true;
@@ -4702,7 +4703,7 @@ export class Browser {
     const appId = `app-${this.newId()}`;
     const app: AppDef = { id: appId, name: (name ?? item.title ?? hostOf(checked.url)).trim().slice(0, 40) || hostOf(checked.url), url: checked.url, mode: 'follow' };
     if (!this.edit((c) => layoutOps.addApp(c, item.spaceId, app))) return;
-    this.adoptAsApp(item, rt, appId);
+    this.adoptAsApp(item, rt, appId, checked.url);
   }
 
   // How many spaces a change to a template reaches, in words, for a confirmation.
@@ -4840,7 +4841,7 @@ export class Browser {
         const appId = `app-${this.newId()}`;
         const app: AppDef = { id: appId, name: (item.title || hostOf(live.url)).trim().slice(0, 40), url: checked.url, mode: 'follow' };
         if (!this.edit((c) => layoutOps.addTemplateApp(c, tpl.id, app))) return;
-        this.adoptAsApp(item, rt, appId);
+        this.adoptAsApp(item, rt, appId, live.url);
         return;
       }
       case 'template-add-app': {
@@ -4931,10 +4932,25 @@ export class Browser {
   }
 
   // A live tab becomes the page of an app that now exists in the config.
-  private adoptAsApp(item: Item, rt: SpaceRuntime, appId: string): void {
-    const wasActive = rt.active === item.id;
-    rt.tabs = rt.tabs.filter((t) => t !== item.id);
-    this.items.delete(item.id);
+  // When no other live tab/app/popup shares its browsing-context family, adopt in-place with zero
+  // reload. When a genuine live opener link exists, cleanly sever it at the engine level by closing
+  // the old view and reloading the concrete URL in a fresh view in the same space partition (keeps
+  // cookies/sign-in intact while restoring independent warpability).
+  private adoptAsApp(item: Item, rt: SpaceRuntime, appId: string, appUrl?: string): void {
+    const oldId = item.id;
+    const wasActive = rt.active === oldId;
+    const live = (i: Item): boolean => Boolean(i.view && !i.view.isDestroyed());
+    const oldView = item.view;
+    const hasLiveView = live(item);
+    const hasLiveSibling =
+      hasLiveView &&
+      [...this.items.values()].some(
+        (other) => other !== item && other.kind !== 'companion' && other.spaceId === item.spaceId && live(other) && other.family === item.family,
+      );
+    const hasOpenPopup = hasLiveView && this.engine.openWindows(oldView!) > 0;
+
+    rt.tabs = rt.tabs.filter((t) => t !== oldId);
+    this.items.delete(oldId);
     item.id = appItemId(item.spaceId, appId);
     item.kind = 'app';
     item.appId = appId;
@@ -4942,6 +4958,43 @@ export class Browser {
     this.items.set(item.id, item);
     rt.apps.set(appId, item.id);
     if (wasActive) rt.active = item.id;
+
+    if (hasLiveSibling || hasOpenPopup) {
+      const targetUrl = appUrl ?? item.url;
+      // Detach oldView before closing so its 'closed' listener sees mine() === false, and guard
+      // with item.closing as belt-and-suspenders.
+      item.closing = true;
+      this.clearMediaBackstop(item);
+      this.clearMediaSteadyTimer(item);
+      item.engineMediaPlaying = false;
+      item.media = emptyMedia();
+      if (this.mediaPinned === oldId) this.mediaPinned = null;
+      this.releaseSoloIf(oldId);
+      item.protect = { audible: false, media: false, capture: false, upload: false, download: false };
+      item.loading = false;
+      item.error = null;
+      item.view = null;
+      item.snapshot = null;
+      item.visible = false;
+      if (oldView && !oldView.isDestroyed()) {
+        this.engine.place(oldView, null);
+        void this.engine.close(oldView).catch(() => {});
+      }
+      item.closing = false;
+      item.family = item.id;
+      if (targetUrl && isAllowedUrl(targetUrl)) {
+        this.load(item, targetUrl);
+      } else {
+        item.state = 'blank';
+      }
+      void this.layout().then(() => (wasActive ? this.focusActive() : undefined));
+    } else {
+      // No live sibling shares item.family, so resetting to the new app item id is safe and
+      // prevents future children from inheriting a stale tab id.
+      item.family = item.id;
+      if (this.mediaPinned === oldId) this.mediaPinned = item.id;
+    }
+
     this.refreshPolicy(item);
     this.changed();
   }

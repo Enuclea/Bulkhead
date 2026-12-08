@@ -1490,3 +1490,177 @@ test('Pass 2: Group Template site inheritance + Space clamp, App settings site r
   await h.run({ type: 'look-close' });
   await h.run({ type: 'return', id: PSA_C });
 });
+
+test('issue #5: unlinked tabs (noopener / target=_blank) do not inherit opener family and warp immediately; linked/omitted still fail closed', async () => {
+  const h = agentHarness({ confirm: true });
+  await h.start();
+
+  // Opener on another domain (google.test) opens an unlinked tab (linked: false) on contoso.test.
+  const google = await h.open('https://google.test/search');
+  const googleView = h.viewOf(google);
+  const unlinkedView = h.engine.createView(googleView.partition) as FakeView;
+  googleView.emit('open', {
+    url: 'https://app.contoso.test/tickets',
+    kind: 'tab',
+    background: false,
+    view: unlinkedView,
+    linked: false,
+  });
+  await h.settle();
+  const unlinkedTab = h.item((i) => i.pid === unlinkedView.pid())!.id;
+
+  // Warping the unlinked child works immediately with zero linked-tab confirm and zero cross-site refusal.
+  await h.run({ type: 'warp', what: 'tab', id: unlinkedTab, agent: 'ag-claude', mode: 'interactive' });
+  assert.deepEqual(h.confirms, []);
+  assert.deepEqual(h.browser.agentTargets('ag-claude').map((t) => t.item), [unlinkedTab]);
+  await h.run({ type: 'return', id: unlinkedTab });
+
+  // Opener opens a truly linked tab (linked: true) on another domain -> cross-site warp MUST be refused.
+  const linkedView = h.engine.createView(googleView.partition) as FakeView;
+  googleView.emit('open', {
+    url: 'https://portal.contoso.test/oauth',
+    kind: 'tab',
+    background: false,
+    view: linkedView,
+    linked: true,
+  });
+  await h.settle();
+  const linkedTab = h.item((i) => i.pid === linkedView.pid())!.id;
+
+  await h.run({ type: 'warp', what: 'tab', id: linkedTab, agent: 'ag-claude', mode: 'interactive' });
+  assert.deepEqual(h.browser.grantList(), []);
+  assert.match(h.browser.shellState().notice ?? '', /a tab linked to it \(google\.test\) isn't on one of those sites/);
+
+  // Omitted `linked` defaults fail-closed to true -> also refused across domains.
+  const omittedView = h.engine.createView(googleView.partition) as FakeView;
+  googleView.emit('open', {
+    url: 'https://other.contoso.test/legacy',
+    kind: 'tab',
+    background: false,
+    view: omittedView,
+  });
+  await h.settle();
+  const omittedTab = h.item((i) => i.pid === omittedView.pid())!.id;
+
+  await h.run({ type: 'warp', what: 'tab', id: omittedTab, agent: 'ag-claude', mode: 'interactive' });
+  assert.deepEqual(h.browser.grantList(), []);
+  assert.match(h.browser.shellState().notice ?? '', /a tab linked to it \(google\.test\) isn't on one of those sites/);
+});
+
+test('issue #5: promoting a truly linked tab detaches and reloads cleanly in same partition so the new App warps immediately; unlinked stays in-place', async () => {
+  const h = agentHarness({ confirm: true });
+  await h.start();
+
+  // 1. Truly linked tab -> promote-tab closes old linked view, opens fresh view in same partition, warps cleanly.
+  const opener = await h.open('https://google.test/search');
+  const openerView = h.viewOf(opener);
+  const linkedChildView = h.engine.createView(openerView.partition) as FakeView;
+  openerView.emit('open', {
+    url: 'https://app.contoso.test/dashboard',
+    kind: 'tab',
+    background: false,
+    view: linkedChildView,
+    linked: true,
+  });
+  await h.settle();
+  const linkedTabId = h.item((i) => i.pid === linkedChildView.pid())!.id;
+
+  // Before promotion, cross-site warp is refused.
+  await h.run({ type: 'warp', what: 'tab', id: linkedTabId, agent: 'ag-claude', mode: 'interactive' });
+  assert.deepEqual(h.browser.grantList(), []);
+
+  await h.run({ type: 'promote-tab', id: linkedTabId, name: 'Contoso Dashboard' });
+  await h.settle();
+
+  const promotedAppDef = h.cfg.config.spaces[0]!.apps!.find((a) => a.name === 'Contoso Dashboard')!;
+  const promotedAppId = appItemId('sp-a', promotedAppDef.id);
+  const newAppView = h.viewOf(promotedAppId);
+  assert.equal(linkedChildView.destroyed, true, 'old opener-linked view must be closed on promote');
+  assert.notEqual(newAppView, linkedChildView);
+  assert.equal(newAppView.destroyed, false);
+  assert.equal(newAppView.partition, openerView.partition, 'fresh view stays in same Space partition');
+  assert.equal(newAppView.url(), 'https://app.contoso.test/dashboard');
+  assert.equal(h.browser.shellState().active?.id, promotedAppId);
+  assert.deepEqual(newAppView.bounds, STAGE);
+
+  // Newly promoted App can be warped immediately without dragging google.test!
+  await h.run({ type: 'warp', what: 'app', id: promotedAppId, agent: 'ag-claude', mode: 'interactive' });
+  assert.deepEqual(h.confirms, []);
+  assert.deepEqual(h.browser.agentTargets('ag-claude').map((t) => t.item), [promotedAppId]);
+  await h.run({ type: 'return', id: promotedAppId });
+
+  // 2. Tab with an open popup window -> promote-tab also detaches cleanly so the new App warps immediately.
+  const popTab = await h.open('https://popup.contoso.test/login');
+  const popTabView = h.viewOf(popTab);
+  popTabView.windows = 1;
+  await h.run({ type: 'promote-tab', id: popTab, name: 'Popup App' });
+  await h.settle();
+  const popAppDef = h.cfg.config.spaces[0]!.apps!.find((a) => a.name === 'Popup App')!;
+  const popAppId = appItemId('sp-a', popAppDef.id);
+  assert.equal(popTabView.destroyed, true, 'view with open popup must be replaced on promote');
+  assert.equal(h.viewOf(popAppId).windows, 0);
+  await h.run({ type: 'warp', what: 'app', id: popAppId, agent: 'ag-claude', mode: 'interactive' });
+  assert.deepEqual(h.browser.agentTargets('ag-claude').map((t) => t.item), [popAppId]);
+  await h.run({ type: 'return', id: popAppId });
+
+  // 3. Unlinked tab -> promote-tab keeps the exact live view in-place with zero reload, and warps cleanly.
+  const unlinkedChildView = h.engine.createView(openerView.partition) as FakeView;
+  openerView.emit('open', {
+    url: 'https://stay.contoso.test/work',
+    kind: 'tab',
+    background: false,
+    view: unlinkedChildView,
+    linked: false,
+  });
+  await h.settle();
+  const unlinkedTabId = h.item((i) => i.pid === unlinkedChildView.pid())!.id;
+
+  await h.run({ type: 'promote-tab', id: unlinkedTabId, name: 'Stay In Place' });
+  await h.settle();
+  const stayAppDef = h.cfg.config.spaces[0]!.apps!.find((a) => a.name === 'Stay In Place')!;
+  const stayAppId = appItemId('sp-a', stayAppDef.id);
+  assert.equal(unlinkedChildView.destroyed, false, 'unlinked tab stays in-place with zero reload');
+  assert.equal(h.viewOf(stayAppId), unlinkedChildView);
+  await h.run({ type: 'warp', what: 'app', id: stayAppId, agent: 'ag-claude', mode: 'interactive' });
+  assert.deepEqual(h.browser.agentTargets('ag-claude').map((t) => t.item), [stayAppId]);
+  await h.run({ type: 'return', id: stayAppId });
+});
+
+test('issue #5: template-add-tab on a truly linked tab detaches, reloads filled concrete URL, and warps immediately', async () => {
+  const h = agentHarness({ confirm: true });
+  h.cfg.config.spaces[0]!.variables = { 'tenant.domain': 'contoso.onmicrosoft.com' };
+  h.cfg.config.templates = [{ id: 'tpl-ops', name: 'Ops', version: 1, apps: [] }];
+  h.cfg.config.spaces[0]!.templates = ['tpl-ops'];
+  await h.start();
+
+  const opener = await h.open('https://google.test/search');
+  const openerView = h.viewOf(opener);
+  const linkedView = h.engine.createView(openerView.partition) as FakeView;
+  openerView.emit('open', {
+    url: 'https://security.contoso.test/contoso.onmicrosoft.com/incidents',
+    kind: 'tab',
+    background: false,
+    view: linkedView,
+    linked: true,
+  });
+  await h.settle();
+  const linkedTabId = h.item((i) => i.pid === linkedView.pid())!.id;
+
+  await h.run({ type: 'template-add-tab', id: 'tpl-ops', tab: linkedTabId });
+  await h.settle();
+
+  const tplApp = h.cfg.config.templates![0]!.apps[0]!;
+  assert.equal(tplApp.url, 'https://security.contoso.test/{{tenant.domain}}/incidents');
+  const tplAppItemId = appItemId('sp-a', tplApp.id);
+  const freshView = h.viewOf(tplAppItemId);
+  assert.equal(linkedView.destroyed, true, 'old opener-linked view must be closed on template-add-tab');
+  assert.notEqual(freshView, linkedView);
+  assert.equal(freshView.partition, openerView.partition);
+  assert.equal(freshView.url(), 'https://security.contoso.test/contoso.onmicrosoft.com/incidents');
+
+  // Newly added template App warps immediately without dragging google.test!
+  await h.run({ type: 'warp', what: 'app', id: tplAppItemId, agent: 'ag-claude', mode: 'interactive' });
+  assert.deepEqual(h.confirms, []);
+  assert.deepEqual(h.browser.agentTargets('ag-claude').map((t) => t.item), [tplAppItemId]);
+  await h.run({ type: 'return', id: tplAppItemId });
+});

@@ -50,9 +50,12 @@ export type OpenRequest = {
   background: boolean;
   // Whether ⌘ or ⇧ was held on the click that asked, when a click did.
   modifiers?: { meta: boolean; shift: boolean };
-  // The engine has already created the page so it keeps its opener. Null for a popup the engine
-  // shows itself.
+  // The engine has already created the page so it keeps its opener when one exists. Null for a
+  // popup the engine shows itself.
   view: EngineView | null;
+  // Whether the new page actually has a live browsing-context opener (window.opener !== null).
+  // Omitted defaults fail-closed to true so callers that cannot check still link families.
+  linked?: boolean;
 };
 
 export type ContextMenuInfo = {
