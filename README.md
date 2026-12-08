@@ -8,7 +8,7 @@
 - **Downloads:** [Latest Signed & Notarized Release](https://github.com/Enuclea/Bulkhead/releases/latest)
 - **Repository:** https://github.com/Enuclea/Bulkhead
 - **Contact:** `bulkhead@enuclea.com`
-- **License:** [BUSL-1.1](LICENSE) — **free forever for personal, non-commercial use**. Public Alpha builds are also free for commercial evaluation during the Alpha window; upon `v1.0`, commercial production use requires an offline-signed annual license (*Solo*, *Small Team*, or *Site*). Converts to **Apache-2.0** after 4 years.
+- **License:** [BUSL-1.1](LICENSE) — **free forever for personal, non-commercial use**. Enuclea LLC also separately grants Bulkhead **free forever to accredited education and registered non-profits (501(c)(3) / NPOs)**, with in-kind software donation letters available on request via `bulkhead@enuclea.com`. Public Alpha builds are free for commercial evaluation during the Alpha window; upon `v1.0`, commercial production use requires an offline-signed annual license (*Solo*, *Small Team*, or *Site*). Converts to **Apache-2.0** after 4 years.
 
 ![Bulkhead Browser showing the Northwind Legal client Space on the left beside the pinned Enuclea Runbooks Companion Panel on the right](docs/images/space-and-companion.webp)
 
@@ -17,6 +17,22 @@
 ## Install (Signed & Notarized macOS Release)
 
 Requires an **Apple Silicon Mac (`arm64`)** running **macOS 13 (Ventura) or later**.
+
+### Install via Homebrew
+
+```bash
+brew install --cask enuclea/tap/bulkhead
+```
+
+To upgrade later:
+
+```bash
+brew upgrade --cask bulkhead
+```
+
+Published in the official **[Enuclea/homebrew-tap](https://github.com/Enuclea/homebrew-tap)** repository *(on Homebrew 7+, run `brew trust enuclea/tap` first if prompted that it is an untrusted third-party tap)*.
+
+### Direct DMG Download
 
 Download the latest `.dmg` and `SHA256SUMS.txt` from **[GitHub Releases](https://github.com/Enuclea/Bulkhead/releases/latest)**, open the DMG, and drag **Bulkhead.app** to `/Applications`.
 
@@ -106,6 +122,7 @@ cd app
 Bulkhead Browser is **source-available** under the [Business Source License 1.1 (BUSL-1.1)](LICENSE) (Licensor: **Enuclea LLC**).
 
 - **Free forever:** Personal, non-commercial use by an individual, plus security auditing, testing, and non-production development.
+- **Education & non-profits (501(c)(3) / NPOs):** Enuclea LLC separately grants Bulkhead **free forever to accredited education and registered non-profits (501(c)(3) / NPOs)**, with in-kind software donation letters available on request via `bulkhead@enuclea.com`.
 - **Public Alpha window:** Public Alpha builds may be used free of charge for evaluation (including commercial evaluation) during the Alpha window. Upon general release (`v1.0`), commercial production use of Alpha builds sunsets and requires a paid, offline-signed annual Bulkhead license (**Solo**, **Small Team**, or **Site**).
 - **Change License:** Each released version automatically converts to the **Apache License, Version 2.0** four (4) years after its first public release date.
 - **Third-party notices:** Bundled Electron, Chromium, and FFmpeg (LGPL-2.1) components remain governed by their respective open-source licenses.
