@@ -1066,6 +1066,48 @@ async function browserChecks(site) {
       }
     });
 
+    await attempt('Privacy Lock dismisses an already-open permission sheet without remembering denial (R4-1)', async () => {
+      await app.command({ type: 'set-space-privacy-exempt', id: 'sp-bravo', exempt: true });
+      await app.command({ type: 'select-space', id: 'sp-alpha' });
+      await app.command({ type: 'new-tab', url: `${site.url}/p1` });
+      const alphaPerm = await app.activeAt('/p1');
+      await app.command({ type: 'keep-awake', id: alphaPerm.id, on: true });
+      await app.ctl('answer', { permission: null });
+      try {
+        // Trigger a real native macOS permission sheet on Alpha BEFORE engaging Privacy Lock.
+        await app.ctl('evalItem', { id: alphaPerm.id, js: 'window.__r4Perm = null; Notification.requestPermission().then((r) => { window.__r4Perm = r; }); true', gesture: true });
+        await new Promise((r) => setTimeout(r, 400));
+        check('permission sheet is open and pending before Privacy Lock engages', (await app.page(alphaPerm.id, 'window.__r4Perm')) === null);
+
+        // Engage Privacy Lock: the already-open sheet MUST be aborted/dismissed and resolve to 'denied'.
+        await app.command({ type: 'privacy-lock', keepCurrent: false });
+        await waitFor(async () => Boolean((await app.state()).shell.privacyLock?.active), 5000, 'Privacy Lock to engage (R4-1)');
+        await waitFor(async () => (await app.page(alphaPerm.id, 'window.__r4Perm')) !== null, 5000, 'pending permission sheet to dismiss on lock');
+        const resolved = await app.page(alphaPerm.id, 'window.__r4Perm');
+        const wins = await app.ctl('visibleWindows');
+        check('engaging Privacy Lock dismisses open permission sheet and resolves denied with no extra window', resolved === 'denied' && wins.length === 1, { resolved, wins });
+
+        // Unlock and verify the aborted prompt was NOT remembered as a permanent denial in state or memory.
+        await app.ctl('answer', { confirm: true });
+        await app.command({ type: 'privacy-unlock' });
+        await waitFor(async () => (await app.state()).shell.privacyLock === null, 5000, 'Privacy Lock to unlock (R4-1)');
+        await app.ctl('answer', { permission: true });
+        const afterUnlock = await app.ctl('evalItem', { id: alphaPerm.id, js: 'Notification.requestPermission()', gesture: true });
+        const savedState = JSON.parse(fs.readFileSync(path.join(env.userData, 'state.json'), 'utf8'));
+        const savedPerm = savedState.permissions?.['sp-alpha']?.[site.url]?.notifications;
+        check('dismissed permission sheet was not persisted as a remembered denial', afterUnlock === 'granted' && savedPerm === undefined, { afterUnlock, savedPerm });
+      } finally {
+        await app.ctl('answer', { confirm: true, permission: null });
+        if ((await app.state()).shell.privacyLock) {
+          await app.command({ type: 'privacy-unlock' });
+          await waitFor(async () => (await app.state()).shell.privacyLock === null, 5000, 'R4-1 cleanup unlock').catch(() => {});
+        }
+        await app.command({ type: 'close-item', id: alphaPerm.id });
+        await app.command({ type: 'set-space-privacy-exempt', id: 'sp-bravo', exempt: false });
+        await app.command({ type: 'select-space', id: 'sp-alpha' });
+      }
+    });
+
     /* --- new tabs and popups opened by a page --- */
     await app.command({ type: 'select-space', id: 'sp-alpha' });
     await app.command({ type: 'new-tab', url: `${site.url}/opener` });

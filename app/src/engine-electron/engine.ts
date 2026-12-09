@@ -29,6 +29,8 @@ export type PermissionPort = {
   check(spaceId: string, origin: string, permission: string): boolean | null;
   // Asks the user. Resolves true to allow.
   request(spaceId: string, origin: string, permission: string): Promise<boolean>;
+  // Cancels any open native permission sheets for this space/partition without remembering an answer.
+  cancel?(spaceId: string): void;
 };
 
 export type ElectronEngineOptions = {
@@ -2383,6 +2385,7 @@ export class ElectronEngine implements Engine {
   setSpaceHidden(spaceId: string, hidden: boolean): void {
     if (hidden) {
       this.hiddenSpaces.add(spaceId);
+      this.opts.permissions.cancel?.(spaceId);
       for (const v of this.views.values()) {
         if (v.partition.spaceId !== spaceId) continue;
         this.dropDialog(v, true);
