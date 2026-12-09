@@ -74,6 +74,7 @@ export async function startControl(deps: Deps): Promise<void> {
   };
   const handlers: Record<string, (msg: any) => unknown> = {
     state: () => ({ ...browser.inspectAll(), shell: browser.shellState(), activeSpace: browser.activeSpaceId() }),
+    visibleWindows: () => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && w.isVisible()).map((w) => ({ id: w.id, title: w.getTitle() })),
     command: async ({ command }) => {
       const cmd = parseCommand(command);
       if (!cmd) throw new Error(`not a valid command: ${JSON.stringify(command)}`);

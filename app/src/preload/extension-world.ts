@@ -20,8 +20,16 @@ export function installApiShims() {
   // Recent Chromium also exposes `browser` in extensions, as a separate object from `chrome`.
   const roots = [c, globalThis.browser].filter((r, i, a) => r && typeof r === 'object' && a.indexOf(r) === i);
   const seen = new Set();
-  // Implemented for real below (window focus, webNavigation): not reported as stand-ins.
-  const real = (api) => api.startsWith('webNavigation.') || api === 'windows.onFocusChanged.addListener';
+  // Implemented for real below (window focus, windows.create, tabs.create/update/remove,
+  // runtime.openOptionsPage, webNavigation): not reported as stand-ins.
+  const real = (api) =>
+    api.startsWith('webNavigation.') ||
+    api === 'windows.onFocusChanged.addListener' ||
+    api === 'windows.create' ||
+    api === 'windows.get' ||
+    api === 'windows.getCurrent' ||
+    api === 'windows.getLastFocused' ||
+    api === 'windows.getAll';
   const report = (api) => {
     if (seen.has(api) || real(api)) return;
     seen.add(api);
@@ -124,14 +132,130 @@ export function installApiShims() {
       } catch {}
     }
   }
-  // windows.onFocusChanged is real, not inert: the main process reports when the browser window
-  // gains or loses focus, as Chrome does. Extensions use it to recheck state, for instance after you
-  // switch to the 1Password app and back.
-  const windowsNs = c.windows;
-  if (stubbed.includes('windows') && windowsNs && windowsNs.onFocusChanged && windowsNs.onFocusChanged._dispatch) {
-    nm.onEvent((evt) => {
-      if (evt && evt.type === 'window-focus') windowsNs.onFocusChanged._dispatch(evt.windowId);
+  // Helper: invoke a main-process extension query with Chrome callback / Promise + lastError semantics.
+  const runtimes = roots.map((r) => r.runtime).filter((r, i, a) => r && typeof r === 'object' && a.indexOf(r) === i);
+  const withLastError = (message, fn) => {
+    if (!message) return fn();
+    const restore = [];
+    for (const r of runtimes) {
+      const prior = Object.getOwnPropertyDescriptor(r, 'lastError');
+      try {
+        Object.defineProperty(r, 'lastError', { configurable: true, enumerable: true, get: () => ({ message }) });
+        restore.push([r, prior]);
+      } catch {}
+    }
+    try {
+      fn();
+    } finally {
+      for (const [r, prior] of restore) {
+        try {
+          if (prior) Object.defineProperty(r, 'lastError', prior);
+          else delete r.lastError;
+        } catch {}
+      }
+    }
+  };
+  const queryCall = (what, args, extract, callback) => {
+    const p = nm.query(what, args).then(
+      (r) => (r && 'value' in r ? r.value : null),
+      (e) => ({ error: String((e && e.message) || e) }),
+    );
+    if (typeof callback === 'function') {
+      p.then((v) => {
+        if (v && typeof v === 'object' && v.error) withLastError(String(v.error), () => callback(undefined));
+        else callback(extract(v));
+      });
+      return undefined;
+    }
+    return p.then((v) => {
+      if (v && typeof v === 'object' && v.error) throw new Error(String(v.error));
+      return extract(v);
     });
+  };
+  const defineFn = (obj, prop, fn) => {
+    try {
+      Object.defineProperty(obj, prop, { value: fn, configurable: true, writable: true, enumerable: true });
+    } catch {
+      try {
+        obj[prop] = fn;
+      } catch {}
+    }
+  };
+
+  // windows.onFocusChanged and windows.create are real, not inert: the main process reports when
+  // the browser window gains or loses focus, and windows.create({ url }) opens a real tab in this
+  // space's partition instead of silently discarding the URL.
+  const windowsNs = c.windows;
+  if (stubbed.includes('windows') && windowsNs) {
+    if (nm.query) {
+      windowsNs.create = function (createData, callback) {
+        let data = createData;
+        let cb = callback;
+        if (typeof data === 'function') {
+          cb = data;
+          data = {};
+        }
+        return queryCall('windows-create', data || {}, (v) => (v && v.window) || WINDOW, cb);
+      };
+    }
+    if (windowsNs.onFocusChanged && windowsNs.onFocusChanged._dispatch) {
+      nm.onEvent((evt) => {
+        if (evt && evt.type === 'window-focus') {
+          WINDOW.focused = evt.windowId !== -1;
+          windowsNs.onFocusChanged._dispatch(evt.windowId);
+        }
+      });
+    }
+  }
+  // chrome.runtime.openOptionsPage: Electron exposes the method but always rejects because it has
+  // no built-in tab strip. Route it through the space's host so Options opens as a real tab.
+  if (nm.query) {
+    const openOptionsPage = function (callback) {
+      return queryCall('runtime-openOptionsPage', {}, () => undefined, callback);
+    };
+    for (const r of runtimes) defineFn(r, 'openOptionsPage', openOptionsPage);
+
+    // chrome.tabs.create / remove / update: Electron 45 omits tabs.create and tabs.remove, which
+    // prevents 1Password and other extensions from opening Settings or auxiliary pages.
+    const tabsCreate = function (createProperties, callback) {
+      let props = createProperties;
+      let cb = callback;
+      if (typeof props === 'function') {
+        cb = props;
+        props = {};
+      }
+      return queryCall('tabs-create', props || {}, (v) => (v && v.tab) || null, cb);
+    };
+    const tabsRemove = function (tabIds, callback) {
+      return queryCall('tabs-remove', { tabIds }, () => undefined, callback);
+    };
+    for (const root of roots) {
+      const tabs = root.tabs;
+      if (!tabs || typeof tabs !== 'object') continue;
+      if (typeof tabs.create !== 'function') defineFn(tabs, 'create', tabsCreate);
+      if (typeof tabs.remove !== 'function') defineFn(tabs, 'remove', tabsRemove);
+      const origUpdate = typeof tabs.update === 'function' ? tabs.update : null;
+      const tabsUpdate = function (tabId, updateProperties, callback) {
+        let tid = tabId;
+        let props = updateProperties;
+        let cb = callback;
+        if (typeof tid === 'object' && tid !== null) {
+          cb = props;
+          props = tid;
+          tid = undefined;
+        }
+        if (props && (props.url !== undefined || props.active !== undefined) && typeof tid === 'number') {
+          return queryCall('tabs-update', { tabId: tid, url: props.url, active: props.active }, (v) => (v && v.tab) || null, cb);
+        }
+        if (origUpdate) return origUpdate.apply(this, arguments);
+        if (typeof cb === 'function') {
+          setTimeout(() => cb(undefined));
+          return undefined;
+        }
+        return Promise.resolve(undefined);
+      };
+      defineFn(tabs, 'update', tabsUpdate);
+    }
   }
   // webNavigation is real too: the main process turns the tab's navigations into Chrome's events
   // (engine-electron/extensions/web-navigation.ts) and answers getFrame / getAllFrames. 1Password needs the navigation

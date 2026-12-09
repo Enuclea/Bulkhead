@@ -9,8 +9,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { BrowserWindow, webFrameMain, type Extension, type Session, type WebContents } from 'electron';
-import type { ActionState, ExtensionHandle } from '../../engine/engine.ts';
+import type { ActionState, ExtensionHandle, ExtensionTabResult } from '../../engine/engine.ts';
 import { NativeMessagingBridge, type Diag } from './bridge.ts';
+import { optionsPageUrl, resolveExtensionUrl, toChromeTab } from './extension-urls.ts';
 import { lockStateFromIconPath } from './onepassword.ts';
 import { wireWebNavigation, type FrameLike, type NavDetails } from './web-navigation.ts';
 
@@ -37,6 +38,12 @@ type Options = {
   window: () => BrowserWindow | null;
   // Whether a popup may come forward and take the keyboard. Without it, always.
   takesKeyboard?: () => boolean;
+  // Extension-initiated tab operations, always scoped strictly to this space's partition.
+  openTab?: (req: { extensionId: string; url: string; active: boolean }) => Promise<ExtensionTabResult | null>;
+  updateTab?: (req: { extensionId: string; tabId: number; url?: string; active?: boolean }) => Promise<ExtensionTabResult | null>;
+  closeTab?: (req: { extensionId: string; tabId: number }) => Promise<boolean>;
+  // Keeps chrome.windows focus state accurate when an extension popup gains/loses focus.
+  onPopupFocus?: (focused: boolean) => void;
 };
 
 const MAX_ICON_BYTES = 512 * 1024;
@@ -68,6 +75,88 @@ export class SpaceExtensions {
     };
     this.bridge.setQuery('webnav-getFrame', lookup('getFrame'));
     this.bridge.setQuery('webnav-getAllFrames', lookup('getAllFrames'));
+    this.bridge.setQuery('runtime-openOptionsPage', async (_args, origin) => {
+      const entry = this.loaded.get(origin);
+      if (!entry) return { error: 'Extension is not loaded in this Space.' };
+      const url = optionsPageUrl(entry.ext.manifest as Record<string, unknown>, entry.origin);
+      if (!url) return { error: 'This extension does not declare an options page.' };
+      if (!this.opts.openTab) return { error: 'Unable to open options page.' };
+      if (this.popup && !this.popup.isDestroyed() && this.popup.__extensionId === entry.ext.id) this.closePopup();
+      const tab = await this.opts.openTab({ extensionId: entry.ext.id, url, active: true });
+      return tab ? { ok: true, tab: toChromeTab(tab) } : { error: 'Could not open options page.' };
+    });
+    this.bridge.setQuery('tabs-create', async (args: { url?: unknown; active?: unknown } | null, origin) => {
+      const entry = this.loaded.get(origin);
+      if (!entry || !this.opts.openTab) return { error: 'Unable to create tab.' };
+      let url = '';
+      if (args && args.url !== undefined && args.url !== null && args.url !== '') {
+        const resolved = resolveExtensionUrl(args.url, entry.origin);
+        if (!resolved) return { error: 'Disallowed URL for extension tab.' };
+        url = resolved;
+      }
+      const active = args?.active !== false;
+      if (active && this.popup && !this.popup.isDestroyed() && this.popup.__extensionId === entry.ext.id) this.closePopup();
+      const tab = await this.opts.openTab({ extensionId: entry.ext.id, url, active });
+      return tab ? { tab: toChromeTab(tab) } : { error: 'Could not create tab.' };
+    });
+    this.bridge.setQuery('tabs-update', async (args: { tabId?: unknown; url?: unknown; active?: unknown } | null, origin) => {
+      const entry = this.loaded.get(origin);
+      if (!entry || !this.opts.updateTab) return { error: 'Unable to update tab.' };
+      const tabId = typeof args?.tabId === 'number' && Number.isInteger(args.tabId) ? args.tabId : -1;
+      if (tabId <= 0) return { error: 'Invalid tabId.' };
+      let url: string | undefined;
+      if (args && args.url !== undefined) {
+        const resolved = resolveExtensionUrl(args.url, entry.origin);
+        if (!resolved) return { error: 'Disallowed URL for extension tab.' };
+        url = resolved;
+      }
+      const active = typeof args?.active === 'boolean' ? args.active : undefined;
+      const tab = await this.opts.updateTab({ extensionId: entry.ext.id, tabId, url, active });
+      return tab ? { tab: toChromeTab(tab) } : { error: 'Tab not found in this Space.' };
+    });
+    this.bridge.setQuery('tabs-remove', async (args: { tabIds?: unknown } | null, origin) => {
+      const entry = this.loaded.get(origin);
+      if (!entry || !this.opts.closeTab) return { error: 'Unable to close tab.' };
+      const raw = args?.tabIds;
+      const ids = Array.isArray(raw) ? raw : raw !== undefined ? [raw] : [];
+      for (const id of ids) {
+        if (typeof id === 'number' && Number.isInteger(id) && id > 0) {
+          await this.opts.closeTab({ extensionId: entry.ext.id, tabId: id });
+        }
+      }
+      return { ok: true };
+    });
+    this.bridge.setQuery('windows-create', async (args: { url?: unknown; focused?: unknown; type?: unknown } | null, origin) => {
+      const entry = this.loaded.get(origin);
+      if (!entry || !this.opts.openTab) return { error: 'Unable to create window.' };
+      const rawUrls = args?.url === undefined ? [] : Array.isArray(args.url) ? args.url : [args.url];
+      const tabs = [];
+      let first = true;
+      for (const raw of rawUrls) {
+        const resolved = resolveExtensionUrl(raw, entry.origin);
+        if (!resolved) continue;
+        const active = first && args?.focused !== false;
+        first = false;
+        if (active && this.popup && !this.popup.isDestroyed() && this.popup.__extensionId === entry.ext.id) this.closePopup();
+        const tab = await this.opts.openTab({ extensionId: entry.ext.id, url: resolved, active });
+        if (tab) tabs.push(toChromeTab(tab));
+      }
+      return {
+        window: {
+          id: 1,
+          focused: args?.focused !== false,
+          top: 0,
+          left: 0,
+          width: 1280,
+          height: 800,
+          incognito: false,
+          type: typeof args?.type === 'string' ? args.type : 'normal',
+          state: 'normal',
+          alwaysOnTop: false,
+          tabs,
+        },
+      };
+    });
 
     opts.session.serviceWorkers.on('running-status-changed', ({ versionId, runningStatus }) => {
       if (this.closed) return;
@@ -317,6 +406,7 @@ export class SpaceExtensions {
         badge: merged.badge ?? '',
         badgeColor: merged.badgeColor ?? '',
         hasPopup: Boolean(m.action?.default_popup ?? m.browser_action?.default_popup),
+        hasOptions: Boolean(optionsPageUrl(entry.ext.manifest as Record<string, unknown>, entry.origin)),
         lock: merged.lock ?? null,
       });
     }
@@ -326,6 +416,25 @@ export class SpaceExtensions {
   // For tests and the log: a short fingerprint of each action's icon.
   static iconId(icon: string | null): string | null {
     return icon ? crypto.createHash('sha1').update(icon).digest('hex').slice(0, 8) : null;
+  }
+
+  openOptionsPage(extensionId: string): boolean {
+    const entry = [...this.loaded.values()].find((l) => l.ext.id === extensionId);
+    if (!entry || !this.opts.openTab) return false;
+    const url = optionsPageUrl(entry.ext.manifest as Record<string, unknown>, entry.origin);
+    if (!url) return false;
+    if (this.popup && !this.popup.isDestroyed() && this.popup.__extensionId === extensionId) this.closePopup();
+    void this.opts.openTab({ extensionId: entry.ext.id, url, active: true });
+    return true;
+  }
+
+  // Returns the live lock state reported by any loaded extension (used by Privacy Lock).
+  lockStates(): { extensionId: string; name: string; lock: 'locked' | 'unlocked' | null }[] {
+    return [...this.loaded.values()].map((l) => ({
+      extensionId: l.ext.id,
+      name: l.ext.name,
+      lock: l.global.lock ?? null,
+    }));
   }
 
   closePopup(): void {
@@ -370,11 +479,22 @@ export class SpaceExtensions {
     popup.webContents.on('before-input-event', (_e, input) => {
       if (input.type === 'keyDown' && input.key === 'Escape') this.closePopup();
     });
-    // Links in the popup (1Password's "open in browser") have nowhere to go inside it.
-    popup.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    // Links and target="_blank" / window.open calls from inside the extension popup (e.g.
+    // 1Password Settings or "Open & Fill") open as a real tab in this space's partition.
+    popup.webContents.setWindowOpenHandler(({ url }) => {
+      const resolved = resolveExtensionUrl(url, entry.origin);
+      if (resolved && this.opts.openTab) {
+        this.closePopup();
+        void this.opts.openTab({ extensionId: entry.ext.id, url: resolved, active: true });
+      }
+      return { action: 'deny' };
+    });
+    popup.on('focus', () => this.opts.onPopupFocus?.(true));
+    popup.on('blur', () => this.opts.onPopupFocus?.(false));
     popup.once('ready-to-show', () => ((this.opts.takesKeyboard?.() ?? true) ? popup.show() : popup.showInactive()));
     popup.on('closed', () => {
       if (this.popup === popup) this.popup = null;
+      this.opts.onPopupFocus?.(false);
     });
     void popup.loadURL(`${entry.ext.url}${String(page).replace(/^\//, '')}`);
   }

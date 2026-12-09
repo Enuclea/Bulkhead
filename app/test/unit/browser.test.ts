@@ -1156,7 +1156,7 @@ test('the appearance panel: it stands in for the page while open, follows what i
   const view = h.engine.views[0]!;
   assert.deepEqual(view.bounds, STAGE);
   await h.run({ type: 'look', kind: 'space', id: 'sp-a' });
-  assert.deepEqual(h.browser.shellState().look, { kind: 'space', id: 'sp-a', name: 'Alpha', abbr: 'A', color: '#5e8ff0', icon: null, iconBackground: null, favicon: null, template: null, usedIn: 0 });
+  assert.deepEqual(h.browser.shellState().look, { kind: 'space', id: 'sp-a', name: 'Alpha', abbr: 'A', color: '#5e8ff0', icon: null, iconBackground: null, favicon: null, template: null, usedIn: 0, privacyLockExempt: false });
   assert.notDeepEqual(view.bounds, STAGE, 'the page steps aside');
   await h.run({ type: 'recolor-space', id: 'sp-a', color: '#123abc' });
   assert.equal(h.browser.shellState().look?.color, '#123abc');

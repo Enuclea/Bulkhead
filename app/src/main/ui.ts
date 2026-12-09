@@ -51,21 +51,30 @@ const NEVER_REMEMBERED = new Set(['openExternal', 'display-capture']);
 
 // Site permissions belong to a space, like everything else a site stores: allowing Contoso's
 // portal to use the camera says nothing about any other space.
-export function permissionPort(win: Win, state: { data: SavedState; touch(): void }, spaceName: (id: string) => string): PermissionPort {
-  const pending = new Map<string, Promise<boolean>>();
+export function permissionPort(
+  win: Win,
+  state: { data: SavedState; touch(): void },
+  spaceName: (id: string) => string,
+  isSpaceAllowed: (id: string) => boolean = () => true,
+): PermissionPort {
+  const pending = new Map<string, { spaceId: string; controller: AbortController; promise: Promise<boolean> }>();
   return {
     check(spaceId, origin, permission) {
+      if (!isSpaceAllowed(spaceId)) return false;
       const d = state.data.permissions[spaceId]?.[origin]?.[permission];
       return d === undefined ? null : d === 'allow';
     },
     request(spaceId, origin, permission) {
+      // Never show a native permission prompt (or persist an answer) for a space concealed by Privacy Lock.
+      if (!isSpaceAllowed(spaceId)) return Promise.resolve(false);
       if (autoAnswer.permission !== null) return Promise.resolve(autoAnswer.permission);
       const key = `${spaceId} ${origin} ${permission}`;
       const running = pending.get(key);
-      if (running) return running;
+      if (running) return running.promise;
       const what = WHAT[permission] ?? `use "${permission}"`;
       const w = win();
       const remember = !NEVER_REMEMBERED.has(permission);
+      const controller = new AbortController();
       const opts = {
         type: 'question' as const,
         message: `Allow ${origin.replace(/^https?:\/\//, '')} to ${what}?`,
@@ -73,10 +82,13 @@ export function permissionPort(win: Win, state: { data: SavedState; touch(): voi
         buttons: ['Allow', 'Block'],
         defaultId: 1,
         cancelId: 1,
+        signal: controller.signal,
         ...(remember ? { checkboxLabel: `Remember for this site in ${spaceName(spaceId)}`, checkboxChecked: true } : {}),
       };
-      const p = (w && !w.isDestroyed() ? dialog.showMessageBox(w, opts) : dialog.showMessageBox(opts))
+      const promise = (w && !w.isDestroyed() ? dialog.showMessageBox(w, opts) : dialog.showMessageBox(opts))
         .then((r) => {
+          // If dismissed by Privacy Lock (or Space is now concealed), deny without persisting.
+          if (controller.signal.aborted || !isSpaceAllowed(spaceId)) return false;
           const allow = r.response === 0;
           if (remember && r.checkboxChecked) {
             ((state.data.permissions[spaceId] ??= {})[origin] ??= {})[permission] = allow ? 'allow' : 'deny';
@@ -84,9 +96,15 @@ export function permissionPort(win: Win, state: { data: SavedState; touch(): voi
           }
           return allow;
         })
+        .catch(() => false)
         .finally(() => pending.delete(key));
-      pending.set(key, p);
-      return p;
+      pending.set(key, { spaceId, controller, promise });
+      return promise;
+    },
+    cancel(spaceId) {
+      for (const entry of pending.values()) {
+        if (entry.spaceId === spaceId && !entry.controller.signal.aborted) entry.controller.abort();
+      }
     },
   };
 }

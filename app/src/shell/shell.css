@@ -586,3 +586,26 @@ img.fav { background: none; opacity: 1; border-radius: 50%; }
 
 .markup-view { flex: 1; min-height: 0; display: grid; place-items: center; padding: 14px; overflow: hidden; }
 .markup-view canvas { max-width: 100%; max-height: 100%; cursor: crosshair; box-shadow: 0 0 0 1px var(--line), 0 12px 30px -18px rgb(0 0 0 / .6); background: var(--web); }
+
+/* ---------- privacy lock ---------- */
+.plock-pill { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border-radius: 13px; border: 1px solid color-mix(in srgb, var(--warn) 65%, var(--line)); background: color-mix(in srgb, var(--warn) 18%, var(--raise)); color: var(--fg); font-size: 11.5px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.plock-pill:hover { background: color-mix(in srgb, var(--warn) 26%, var(--raise)); }
+.plock-pill .i { width: 14px; height: 14px; color: var(--warn); }
+.bar.plock { gap: 10px; padding: 6px 12px; background: color-mix(in srgb, var(--warn) 13%, var(--chrome)); border-bottom-color: color-mix(in srgb, var(--warn) 42%, var(--line)); }
+.bar.plock span { flex: none; user-select: none; }
+.bar.plock .grow { flex: 1; }
+.plock-title { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--fg); white-space: nowrap; }
+.plock-title .i { width: 15px; height: 15px; color: var(--warn); }
+.plock-count { color: var(--muted); font-weight: 500; }
+.plock-1p { display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: 11px; font-size: 11.5px; font-weight: 600; white-space: nowrap; border: 1px solid var(--line); background: var(--raise); color: var(--muted); }
+.plock-1p.st-locked, .plock-1p.st-already_locked { border-color: color-mix(in srgb, var(--ok) 55%, var(--line)); background: color-mix(in srgb, var(--ok) 16%, var(--raise)); color: var(--fg); }
+.plock-1p.st-manual { border-color: color-mix(in srgb, var(--warn) 60%, var(--line)); background: color-mix(in srgb, var(--warn) 16%, var(--raise)); color: var(--fg); }
+.rail-locked { display: flex; align-items: center; gap: 8px; width: 100%; margin-top: 6px; padding: 8px 10px; border-radius: 8px; border: 1px dashed color-mix(in srgb, var(--warn) 55%, var(--line)); background: color-mix(in srgb, var(--warn) 10%, transparent); color: var(--fg); font-size: 12px; font-weight: 500; cursor: pointer; text-align: left; }
+.rail-locked:hover { background: color-mix(in srgb, var(--warn) 16%, transparent); }
+.rail-locked .i { width: 14px; height: 14px; color: var(--warn); flex: none; }
+.rail.tiles .rail-locked { flex-direction: column; gap: 4px; padding: 8px 4px; text-align: center; font-size: 10.5px; }
+.plock-screen .plock-hero { width: 56px; height: 56px; border-radius: 15px; display: grid; place-items: center; background: color-mix(in srgb, var(--warn) 14%, var(--raise)); border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line)); color: var(--warn); }
+.plock-screen .plock-hero .i { width: 28px; height: 28px; }
+.look-privacy .prop-check { flex-direction: row; align-items: center; gap: 8px; color: var(--fg); font-size: 13px; font-weight: 500; cursor: pointer; }
+.look-privacy .prop-check input[type="checkbox"] { width: 16px; height: 16px; height: auto; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.look-privacy .prop-hint { margin: 4px 0 0; font-size: 12px; color: var(--muted); }

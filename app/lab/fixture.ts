@@ -84,6 +84,7 @@ export function createFixture(railMode: 'list' | 'tiles' = 'list', theme: LabThe
     muted: false,
     incognito: false,
     hideCompanion: false,
+    privacyLockExempt: false,
     tabs: 5,
   };
   const spStudio = {
@@ -100,6 +101,7 @@ export function createFixture(railMode: 'list' | 'tiles' = 'list', theme: LabThe
     muted: false,
     incognito: false,
     hideCompanion: false,
+    privacyLockExempt: false,
     tabs: 2,
   };
   const spContoso = {
@@ -116,6 +118,7 @@ export function createFixture(railMode: 'list' | 'tiles' = 'list', theme: LabThe
     muted: false,
     incognito: false,
     hideCompanion: false,
+    privacyLockExempt: false,
     tabs: 4,
   };
   const spFabrikam = {
@@ -132,6 +135,7 @@ export function createFixture(railMode: 'list' | 'tiles' = 'list', theme: LabThe
     muted: false,
     incognito: false,
     hideCompanion: false,
+    privacyLockExempt: false,
     tabs: 3,
   };
   const spNorthwind = {
@@ -148,6 +152,7 @@ export function createFixture(railMode: 'list' | 'tiles' = 'list', theme: LabThe
     muted: false,
     incognito: false,
     hideCompanion: false,
+    privacyLockExempt: false,
     tabs: 2,
   };
   const spMeridian = {
@@ -164,6 +169,7 @@ export function createFixture(railMode: 'list' | 'tiles' = 'list', theme: LabThe
     muted: false,
     incognito: false,
     hideCompanion: false,
+    privacyLockExempt: false,
     tabs: 1,
   };
   const spHalcyon = {
@@ -180,6 +186,7 @@ export function createFixture(railMode: 'list' | 'tiles' = 'list', theme: LabThe
     muted: false,
     incognito: false,
     hideCompanion: false,
+    privacyLockExempt: false,
     tabs: 0,
   };
   const spScratch = {
@@ -196,6 +203,7 @@ export function createFixture(railMode: 'list' | 'tiles' = 'list', theme: LabThe
     muted: false,
     incognito: true, // incognito showcase
     hideCompanion: false,
+    privacyLockExempt: false,
     tabs: 1,
   };
 
@@ -593,6 +601,7 @@ export function createFixture(railMode: 'list' | 'tiles' = 'list', theme: LabThe
     region: null,
     markup: null,
     look: null,
+    privacyLock: null,
     arranging: false,
     canMarkUp: false,
     media: {

@@ -48,7 +48,7 @@ export class NativeMessagingBridge extends EventEmitter {
   private readonly workers = new WeakSet<object>();
   private readonly workerStates = new Map<number, WorkerState>();
   private readonly workerEndpoints = new Set<Endpoint>();
-  private readonly queries = new Map<string, (args: any) => unknown>();
+  private readonly queries = new Map<string, (args: any, origin: string) => unknown | Promise<unknown>>();
 
   constructor({ dirs, log }: { dirs: string[]; log: Log }) {
     super();
@@ -94,7 +94,7 @@ export class NativeMessagingBridge extends EventEmitter {
     ipc.handle('nm:sendOnce', (_e, name, message) => this.sendOnce(endpoint, String(name), message));
     ipc.on('nm:post', (_e, portId, message) => this.post(endpoint, String(portId), message));
     ipc.on('nm:disconnect', (_e, portId) => this.disconnect(endpoint, String(portId)));
-    ipc.handle('nm:query', (_e, what, args) => this.query(String(what), args));
+    ipc.handle('nm:query', (_e, what, args) => this.query(String(what), args, endpoint.origin));
     ipc.handle('nm:diag', (_e, entry) => this.diag(endpoint, entry));
   }
 
@@ -224,13 +224,15 @@ export class NativeMessagingBridge extends EventEmitter {
     });
   }
 
-  /** Questions from the extension that the browser answers, e.g. webNavigation.getAllFrames. */
-  query(what: string, args: unknown): { value: unknown } {
+  /** Questions from the extension that the browser answers, e.g. webNavigation.getAllFrames or tabs.create. */
+  async query(what: string, args: unknown, origin = ''): Promise<{ value: unknown }> {
     const fn = this.queries.get(what);
-    return { value: fn ? (fn(args) ?? null) : null };
+    if (!fn) return { value: null };
+    const value = await fn(args, origin);
+    return { value: value ?? null };
   }
 
-  setQuery(what: string, fn: (args: any) => unknown): void {
+  setQuery(what: string, fn: (args: any, origin: string) => unknown | Promise<unknown>): void {
     this.queries.set(what, fn);
   }
 
@@ -295,7 +297,7 @@ export function routeFrames(ipcMain: IpcMain, bridgeFor: (session: Session) => N
   });
   ipcMain.handle('nm:query', (event, what, args) => {
     const t = find(event);
-    return t ? t.bridge.query(String(what), args) : { value: null };
+    return t ? t.bridge.query(String(what), args, t.endpoint.origin) : { value: null };
   });
   ipcMain.handle('nm:diag', (event, entry) => {
     const t = find(event);

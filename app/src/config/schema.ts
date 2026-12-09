@@ -266,6 +266,7 @@ export function validateConfig(raw: unknown): { config: Config | null; issues: I
     if (s.app_bar !== undefined && !(Array.isArray(s.app_bar) && s.app_bar.every((g) => typeof g === 'string'))) err(`${p}.app_bar`, 'expected a list of template and app group ids');
     if (s.incognito !== undefined && typeof s.incognito !== 'boolean') err(`${p}.incognito`, 'expected true or false');
     if (s.hide_companion !== undefined && typeof s.hide_companion !== 'boolean') err(`${p}.hide_companion`, 'expected true or false');
+    if (s.privacy_lock_exempt !== undefined && typeof s.privacy_lock_exempt !== 'boolean') err(`${p}.privacy_lock_exempt`, 'expected true or false');
     if (s.downloads !== undefined && !isSafeDownloadsPath(s.downloads)) err(`${p}.downloads`, 'expected a folder path under ~/ (excluding ~/Library and dotfiles)');
     if (s.proxy !== undefined && !isValidProxyRule(s.proxy)) err(`${p}.proxy`, 'expected a single proxy URI such as http://host:8080 or socks5://host:1080');
     lifecyclePair(s.lifecycle, `${p}.lifecycle`);

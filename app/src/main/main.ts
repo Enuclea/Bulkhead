@@ -27,6 +27,7 @@ import { Logger } from './log.ts';
 import { PressureWatcher, readPressureLevel } from './memory-pressure.ts';
 import { installMenus } from './menus.ts';
 import { createIconResolver, importIconFile, pickIconDialog } from './icons.ts';
+import { authenticatePrivacyUnlock, lockOnePassword } from './privacy-lock.ts';
 import { autoAnswer, confirm, confirmLeave, permissionPort } from './ui.ts';
 
 declare const __BUILD__: BuildInfo;
@@ -190,7 +191,12 @@ async function start(): Promise<void> {
     preloads: { tab: path.join(__dirname, 'preload-tab.cjs'), extension: path.join(__dirname, 'preload-extension.cjs') },
     hostDirs,
     log,
-    permissions: permissionPort(liveWindow, state, (id) => browser?.spaceName(id) ?? id),
+    permissions: permissionPort(
+      liveWindow,
+      state,
+      (id) => browser?.spaceName(id) ?? id,
+      (id) => browser?.isSpaceAllowed(id) ?? true,
+    ),
     confirmLeave: () => confirmLeave(liveWindow),
     sessionCookies: { dir: path.join(userData, 'SessionCookies'), codec: cookieCodec() },
     ownName,
@@ -258,6 +264,8 @@ async function start(): Promise<void> {
         return pickIconDialog(liveWindow(), iconsDir);
       },
       resolveIcon,
+      lockOnePassword: () => lockOnePassword({ lockStates: () => engine?.extensionLockStates() ?? [], log, isTest: __E2E__ }),
+      authenticateUnlock: () => authenticatePrivacyUnlock(liveWindow, (options) => confirm(liveWindow, options), { isTest: __E2E__, log }),
     },
   });
   const b = browser;
@@ -266,6 +274,8 @@ async function start(): Promise<void> {
   // The shell is told the whole state, at most every 40 ms.
   let pushTimer: ReturnType<typeof setTimeout> | null = null;
   let lastFocus = 0;
+  let lastTitle = 'Bulkhead';
+  let lastPrivacyLocked = false;
   let lastTheme: ThemeName = b.resolvedTheme();
   let lastThemePref: ThemePref = b.themePref();
   const syncTheme = (): void => {
@@ -290,6 +300,12 @@ async function start(): Promise<void> {
     if (finished || shellContents.isDestroyed()) return;
     syncTheme();
     const s = b.shellState();
+    lastPrivacyLocked = Boolean(s.privacyLock);
+    const nextTitle = s.privacyLock ? (s.space ? `Bulkhead — Privacy Lock (${s.space.name})` : 'Bulkhead — Privacy Lock') : 'Bulkhead';
+    if (nextTitle !== lastTitle) {
+      lastTitle = nextTitle;
+      liveWindow()?.setTitle(nextTitle);
+    }
     shellContents.send('shell:state', s);
     if (s.focusAddress + s.focusShell !== lastFocus) {
       lastFocus = s.focusAddress + s.focusShell;
@@ -297,7 +313,14 @@ async function start(): Promise<void> {
     }
   };
   const schedulePush = (): void => {
-    if (!pushTimer && !finished) pushTimer = setTimeout(push, 40);
+    if (finished) return;
+    const nowLocked = Boolean(b.shellState().privacyLock);
+    if (nowLocked !== lastPrivacyLocked) {
+      if (pushTimer) clearTimeout(pushTimer);
+      push();
+      return;
+    }
+    if (!pushTimer) pushTimer = setTimeout(push, 40);
   };
   b.subscribe(schedulePush);
 

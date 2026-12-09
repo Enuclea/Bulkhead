@@ -72,6 +72,8 @@ export type SpaceDef = {
   companion_groups?: CompanionGroupDef[];
   // The companion panel and its rail stay out of sight while you're in this space.
   hide_companion?: boolean;
+  // Visible during Privacy Lock (screen-share & remote-support safe mode). Default false.
+  privacy_lock_exempt?: boolean;
   downloads?: string;
   proxy?: string;
   link_rules?: string[];
