@@ -27,7 +27,10 @@ function makeConfig(opts: { exemptSpaces?: string[] } = {}): Config {
         color: '#44a8e7',
         privacy_lock_exempt: exempt.has('sp-ops') ? true : undefined,
         apps: [{ id: 'app-tickets', name: 'Tickets', url: 'https://tickets.example/', mode: 'follow', count: true }],
-        companion_groups: [{ id: 'cg-ops', name: 'Ops Notes', apps: [{ id: 'app-notes', name: 'Notes', url: 'https://notes.example/', mode: 'follow' }] }],
+        companion_groups: [
+          { id: 'cg-ops', name: 'Ops Notes', apps: [{ id: 'app-notes', name: 'Notes', url: 'https://notes.example/', mode: 'follow' }] },
+          { id: 'cg-ops-incog', name: 'Ops Scratch', incognito: true, apps: [{ id: 'app-oscratch', name: 'OScratch', url: 'https://scratch.ops.example/', mode: 'follow' }] },
+        ],
       },
       {
         id: 'sp-contoso',
@@ -336,9 +339,75 @@ test('Privacy Lock hides incognito companion side partitions of locked Spaces wh
   assert.ok(h.engine.hiddenSpaces.has('sp-contoso'), 'owning locked Space should be hidden in engine');
   assert.ok(h.engine.hiddenSpaces.has(contosoSide), 'incognito companion side partition should be hidden in engine');
   assert.equal(h.browser.isSpaceAllowed(contosoSide), false, 'locked Space side partition must be disallowed');
-  assert.equal(h.browser.isSpaceAllowed(sideKey('sp-ops', 'cg-ops')), true, 'exempt Space side partition must remain allowed');
+  assert.equal(h.browser.isSpaceAllowed(sideKey('sp-ops', 'cg-ops-incog')), true, 'exempt Space incognito companion side partition must remain allowed');
 
   await h.run({ type: 'privacy-unlock' });
   assert.equal(h.engine.hiddenSpaces.size, 0, 'unlocking must clear both Space and side partition concealment');
   assert.equal(h.browser.isSpaceAllowed(contosoSide), true);
+});
+
+test('Privacy Lock does not confuse dotted Space IDs containing .cg. with another Space exemption (R3-1)', async () => {
+  const makeDotted = (exempt: string[]) => {
+    const exemptSet = new Set(exempt);
+    const { config, issues } = validateConfig({
+      version: 1,
+      rail: [{ spaces: ['acme', 'acme.cg.vault'] }],
+      spaces: [
+        {
+          id: 'acme',
+          name: 'Acme Public',
+          color: '#44a8e7',
+          privacy_lock_exempt: exemptSet.has('acme') ? true : undefined,
+          apps: [{ id: 'app-a', name: 'Acme Home', url: 'https://acme.example/', mode: 'follow' }],
+        },
+        {
+          id: 'acme.cg.vault',
+          name: 'Hidden Vault',
+          color: '#d98941',
+          privacy_lock_exempt: exemptSet.has('acme.cg.vault') ? true : undefined,
+          apps: [{ id: 'app-v', name: 'Vault App', url: 'https://vault.example/', mode: 'follow' }],
+        },
+      ],
+    });
+    assert.deepEqual(issues, []);
+    const engine = new FakeEngine();
+    let current = config!;
+    const browser = new Browser({
+      engine,
+      config: { get config() { return current; }, blockedBy: null, update(n) { current = n; }, replaceBrokenFile() {} },
+      state: { data: emptyState(), touch() {}, flush() {} },
+      extensions: { resolve: async () => null },
+      ui: { confirm: async () => true, contextMenu() {}, lockOnePassword: async () => ({ status: 'locked', detail: '1Password locked' }), authenticateUnlock: async () => true },
+      build: { version: '0.1.2', commit: 'test', builtAt: '2026-12-09T00:00:00.000Z', channel: 'test' },
+      log() {},
+    });
+    browser.start();
+    return { browser, engine };
+  };
+
+  // Direction 1: `acme` exempt, `acme.cg.vault` NOT exempt -> `acme.cg.vault` MUST be locked & hidden.
+  const h1 = makeDotted(['acme']);
+  await h1.browser.dispatch({ type: 'stage', rect: STAGE });
+  await h1.browser.dispatch({ type: 'select-space', id: 'acme.cg.vault' });
+  await h1.browser.dispatch({ type: 'privacy-lock', keepCurrent: false });
+  assert.equal(h1.browser.isSpaceAllowed('acme.cg.vault'), false);
+  assert.equal(h1.browser.isSpaceAllowed('acme'), true);
+  assert.equal(h1.browser.shellState().privacyLock?.hiddenCount, 1);
+  assert.equal(h1.browser.shellState().space?.id, 'acme');
+  assert.ok(h1.engine.hiddenSpaces.has('acme.cg.vault'), 'acme.cg.vault must be hidden in engine');
+  assert.ok(!h1.engine.hiddenSpaces.has('acme'), 'exempt acme must not be hidden in engine');
+  assert.ok(!JSON.stringify(h1.browser.shellState()).includes('Hidden Vault'), 'Hidden Vault must not leak in ShellState');
+
+  // Direction 2: `acme` NOT exempt, `acme.cg.vault` exempt -> `acme` hidden, `acme.cg.vault` remains visible.
+  const h2 = makeDotted(['acme.cg.vault']);
+  await h2.browser.dispatch({ type: 'stage', rect: STAGE });
+  await h2.browser.dispatch({ type: 'select-space', id: 'acme' });
+  await h2.browser.dispatch({ type: 'privacy-lock', keepCurrent: false });
+  assert.equal(h2.browser.isSpaceAllowed('acme'), false);
+  assert.equal(h2.browser.isSpaceAllowed('acme.cg.vault'), true);
+  assert.equal(h2.browser.shellState().privacyLock?.hiddenCount, 1);
+  assert.equal(h2.browser.shellState().space?.id, 'acme.cg.vault');
+  assert.ok(h2.engine.hiddenSpaces.has('acme'), 'locked acme must be hidden in engine');
+  assert.ok(!h2.engine.hiddenSpaces.has('acme.cg.vault'), 'exempt acme.cg.vault must not be hidden in engine');
+  assert.ok(!JSON.stringify(h2.browser.shellState()).includes('Acme Public'), 'Acme Public must not leak in ShellState');
 });

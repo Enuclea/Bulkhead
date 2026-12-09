@@ -298,8 +298,9 @@ export class Browser {
   private companionStage: Rect | null = null;
   // Something drawn by the shell is covering the page: the quick switcher, or a picture of the
   // page while a region is being chosen. The page itself is taken off screen meanwhile.
-  // Throwaway identities made this session for incognito companion groups.
+  // Throwaway identities made this session for incognito companion groups, and which Space owns each.
   private readonly sides = new Set<string>();
+  private readonly sideOwners = new Map<string, string>();
   private cover: 'switcher' | 'region' | 'markup' | 'look' | null = null;
   // What the appearance panel is editing, while it's open.
   private lookTarget: { kind: 'space' | 'app' | 'companion-app'; id: string } | null = null;
@@ -629,17 +630,21 @@ export class Browser {
 
   /* ---------- privacy lock ---------- */
 
-  // Whether a space (or an incognito companion side partition `${spaceId}.cg.${groupId}`) may be
-  // seen or interacted with right now. When Privacy Lock is off, every space is allowed. When
-  // Privacy Lock is on (an ephemeral screen-share session lock; restarting Bulkhead starts fresh),
-  // only spaces marked `privacy_lock_exempt` (plus the space explicitly kept via "Lock (Keep
-  // Current Space)") are allowed.
+  // Whether a space (or a real incognito companion side partition) may be seen or interacted with
+  // right now. When Privacy Lock is off, every space is allowed. When Privacy Lock is on (an
+  // ephemeral screen-share session lock; restarting Bulkhead starts fresh), only spaces marked
+  // `privacy_lock_exempt` (plus the space explicitly kept via "Lock (Keep Current Space)") are
+  // allowed. Configured Space IDs are always checked directly first so a Space whose ID happens to
+  // contain `.cg.` can never inherit another Space's exemption.
   isSpaceAllowed(spaceId: string): boolean {
     if (!this.privacyLock) return true;
-    const owner = sideOwnerSpaceId(spaceId);
-    if (this.privacyLock.keptSpaceId === owner) return true;
-    const space = spaceById(this.config, owner);
-    return Boolean(space?.privacy_lock_exempt);
+    const direct = spaceById(this.config, spaceId);
+    if (direct) return this.privacyLock.keptSpaceId === direct.id || Boolean(direct.privacy_lock_exempt);
+    const owner = this.sideOwners.get(spaceId);
+    if (owner) return this.isSpaceAllowed(owner);
+    const sideMatch = this.companionGroups().find((g) => g.group.incognito && sideKey(g.space.id, g.group.id) === spaceId);
+    if (sideMatch) return this.isSpaceAllowed(sideMatch.space.id);
+    return this.privacyLock.keptSpaceId === spaceId;
   }
 
   private hiddenSpaceCount(): number {
@@ -1262,6 +1267,8 @@ export class Browser {
   private partitionFor(item: Item): Partition | null {
     if (item.side) {
       this.sides.add(item.side);
+      this.sideOwners.set(item.side, item.spaceId);
+      if (this.privacyLock && !this.isSpaceAllowed(item.spaceId)) this.engine.setSpaceHidden(item.side, true);
       return this.engine.partition(item.side, { wipeOnClose: true });
     }
     const rt = this.spaces.get(item.spaceId);
@@ -6639,11 +6646,6 @@ function pngSize(png: Uint8Array): { width: number; height: number } | null {
 // The name of the throwaway identity an incognito companion group lives in.
 export function sideKey(spaceId: string, groupId: string): string {
   return `${spaceId}.cg.${groupId}`;
-}
-
-export function sideOwnerSpaceId(key: string): string {
-  const idx = key.indexOf('.cg.');
-  return idx > 0 ? key.slice(0, idx) : key;
 }
 
 export function companionItemId(spaceId: string, appId: string): string {
