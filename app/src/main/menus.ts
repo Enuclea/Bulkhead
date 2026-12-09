@@ -214,10 +214,20 @@ export function installMenus(deps: MenuDeps) {
       },
       {
         label: 'Space',
-        submenu: [
-          { label: 'Next Space', accelerator: 'Alt+Cmd+Down', click: run({ type: 'cycle-space', delta: 1 }) },
-          { label: 'Previous Space', accelerator: 'Alt+Cmd+Up', click: run({ type: 'cycle-space', delta: -1 }) },
-        ],
+        submenu: (() => {
+          const locked = Boolean(browser.shellState().privacyLock);
+          return [
+            { label: 'Next Space', accelerator: 'Alt+Cmd+Down', click: run({ type: 'cycle-space', delta: 1 }) },
+            { label: 'Previous Space', accelerator: 'Alt+Cmd+Up', click: run({ type: 'cycle-space', delta: -1 }) },
+            sep,
+            ...(locked
+              ? [{ label: 'Unlock Privacy Lock…', accelerator: 'Alt+Cmd+L', click: run({ type: 'privacy-unlock' }) }]
+              : [
+                  { label: 'Privacy Lock', accelerator: 'Alt+Cmd+L', click: run({ type: 'privacy-lock', keepCurrent: false }) },
+                  { label: 'Privacy Lock (Keep Current Space)', accelerator: 'Shift+Alt+Cmd+L', click: run({ type: 'privacy-lock', keepCurrent: true }) },
+                ]),
+          ];
+        })(),
       },
       { label: 'Media', submenu: mediaAppMenu() },
       { label: 'Agents', submenu: agentsMenu(true) },
@@ -398,6 +408,7 @@ export function installMenus(deps: MenuDeps) {
       browser.mcp(),
       deps.agents()?.mcpStatus() ?? null,
       browser.mediaMenuSignature(),
+      Boolean(browser.shellState().privacyLock),
     ]);
   function refresh(): void {
     const next = signature();
@@ -438,6 +449,7 @@ export function installMenus(deps: MenuDeps) {
       { label: 'Apps Sleep', submenu: policyItems(life.apps ?? null, 'Default', (policy) => ({ type: 'set-space-lifecycle', id, kind: 'apps', policy })) },
       { label: 'Templates', visible: browser.templates().length > 0, submenu: browser.templates().map((t): MenuItemConstructorOptions => ({ label: t.name, type: 'checkbox', checked: t.spaces.includes(id), click: run({ type: 'template-place', id: t.id, space: id, on: !t.spaces.includes(id) }) })) },
       { label: 'Incognito', type: 'checkbox', checked: s.incognito, click: run({ type: 'set-space-incognito', id, on: !s.incognito }) },
+      { label: 'Visible During Privacy Lock', type: 'checkbox', checked: s.privacyLockExempt, enabled: !state.privacyLock, click: run({ type: 'set-space-privacy-exempt', id, exempt: !s.privacyLockExempt }) },
       { label: s.muted ? 'Unmute Space' : 'Mute Space', click: run({ type: 'mute-space', id }) },
       { label: 'Hide the Companion Panel Here', type: 'checkbox', checked: s.hideCompanion, visible: state.companions.length > 0 || s.hideCompanion, click: run({ type: 'set-space-companion', id, hidden: !s.hideCompanion }) },
       // The servers opened here although their certificate can't be checked: each can be taken back.
@@ -692,23 +704,30 @@ export function installMenus(deps: MenuDeps) {
   // The extensions list: what travels with you, and where each one is on. One instance of an
   // extension runs per open space, each in that space's identity.
   function extensionsMenu(): MenuItemConstructorOptions[] {
+    const state = browser.shellState();
     const here = browser.activeSpaceId();
     const name = here ? browser.spaceName(here) : 'this space';
     const list = browser.extensionList();
     return [
       ...list.map(
-        (x): MenuItemConstructorOptions => ({
-          label: `${x.name}${x.version ? ` ${x.version}` : ''}${x.on ? '' : ' (off here)'}`,
-          submenu: [
-            { label: `On in ${name}`, type: 'checkbox', checked: x.on, enabled: Boolean(here), click: run({ type: 'extension-toggle', id: x.id }) },
-            sep,
-            { label: 'Carry Along: in every space', type: 'radio', checked: x.mode === 'carry_along', click: run({ type: 'extension-mode', id: x.id, mode: 'carry_along' }) },
-            { label: 'Space-Local: only where you turn it on', type: 'radio', checked: x.mode === 'space_local', click: run({ type: 'extension-mode', id: x.id, mode: 'space_local' }) },
-            sep,
-            { label: `From ${x.from}`, enabled: false },
-            { label: 'Remove…', click: run({ type: 'extension-remove', id: x.id }) },
-          ],
-        }),
+        (x): MenuItemConstructorOptions => {
+          const action = state.actions.find((a) => (x.loadedId && a.extensionId === x.loadedId) || a.name === x.name);
+          return {
+            label: `${x.name}${x.version ? ` ${x.version}` : ''}${x.on ? '' : ' (off here)'}`,
+            submenu: [
+              ...(action?.hasOptions
+                ? [{ label: 'Settings / Options…', click: run({ type: 'extension-options', extensionId: action.extensionId }) }, sep]
+                : []),
+              { label: `On in ${name}`, type: 'checkbox', checked: x.on, enabled: Boolean(here), click: run({ type: 'extension-toggle', id: x.id }) },
+              sep,
+              { label: 'Carry Along: in every space', type: 'radio', checked: x.mode === 'carry_along', click: run({ type: 'extension-mode', id: x.id, mode: 'carry_along' }) },
+              { label: 'Space-Local: only where you turn it on', type: 'radio', checked: x.mode === 'space_local', click: run({ type: 'extension-mode', id: x.id, mode: 'space_local' }) },
+              sep,
+              { label: `From ${x.from}`, enabled: false },
+              { label: 'Remove…', click: run({ type: 'extension-remove', id: x.id }) },
+            ],
+          };
+        },
       ),
       ...(list.length ? [sep] : []),
       { label: 'Add from the Chrome Web Store…', click: () => deps.edit('add-extension', null) },
@@ -716,6 +735,28 @@ export function installMenus(deps: MenuDeps) {
         label: 'Add an Unpacked Folder…',
         click: () => void deps.pickFolder().then((dir) => (dir ? browser.dispatch({ type: 'extension-add', source: dir }) : undefined)),
       },
+    ];
+  }
+
+  function actionMenu(extensionId: string): MenuItemConstructorOptions[] {
+    const action = browser.shellState().actions.find((a) => a.extensionId === extensionId);
+    if (!action) return [];
+    const items: MenuItemConstructorOptions[] = [{ label: action.name, enabled: false }, sep];
+    if (action.hasOptions) {
+      items.push({ label: 'Settings / Options…', click: run({ type: 'extension-options', extensionId }) });
+    }
+    return items.length > 2 ? items : [{ label: `${action.name} (no options page)`, enabled: false }];
+  }
+
+  function privacyLockMenu(): MenuItemConstructorOptions[] {
+    const state = browser.shellState();
+    if (state.privacyLock) {
+      return [{ label: 'Unlock Privacy Lock…', click: run({ type: 'privacy-unlock' }) }];
+    }
+    const here = state.space;
+    return [
+      { label: 'Lock All Non-Exempt Spaces', click: run({ type: 'privacy-lock', keepCurrent: false }) },
+      ...(here ? [{ label: `Lock (Keep ${here.name} Visible)`, click: run({ type: 'privacy-lock', keepCurrent: true }) }] : []),
     ];
   }
 
@@ -875,6 +916,8 @@ export function installMenus(deps: MenuDeps) {
     if (kind === 'separator' && id) return [arrangeItem(), sep, { label: 'Remove Separator', click: run({ type: 'remove-separator', id }) }];
     if (kind === 'rail') return railMenu();
     if (kind === 'extensions') return extensionsMenu();
+    if (kind === 'action' && id) return actionMenu(id);
+    if (kind === 'privacy-lock') return privacyLockMenu();
     if (kind === 'capture') return captureMenu().map((i) => ({ ...i, accelerator: undefined }));
     if (kind === 'settings') return settingsMenu();
     if (kind === 'media') return mediaChevronMenu();

@@ -893,6 +893,88 @@ async function browserChecks(site) {
       check('locking the app locks every open space', true);
     });
 
+    /* --- issue #8: extension options/settings page & chrome.tabs.create / openOptionsPage --- */
+    await attempt('extension options and chrome.tabs.create open real tabs inside the active space', async () => {
+      await app.command({ type: 'select-space', id: 'sp-alpha' });
+      const act = (await app.state()).shell.actions[0];
+      check('extension action reports hasOptions when options_page is declared', Boolean(act?.hasOptions), act);
+      await app.command({ type: 'extension-options', extensionId: env.id });
+      const optTab = await app.item((i) => i.spaceId === 'sp-alpha' && i.url === `${env.origin}page.html`, 8000, 'extension options tab');
+      await waitFor(async () => (await app.page(optTab.id, 'document.readyState')) === 'complete', 5000, 'options tab to load');
+      check('extension options page opens as a real tab in the active space partition', optTab.partition === 'persist:space-sp-alpha', optTab);
+      await waitFor(() => hostMsgs().some((m) => m.pageAck === env.id), 8000, 'extension options page native messaging');
+      check('extension options page connects to native messaging host', true);
+
+      // Inside the real Electron 45 extension world, chrome.runtime.openOptionsPage() resolves
+      // cleanly and focuses the existing tab instead of rejecting or duplicating.
+      const beforeCount = (await app.state()).shell.tabs.length;
+      const optsResult = await app.page(optTab.id, `chrome.runtime.openOptionsPage().then(() => 'ok', (e) => 'err:' + e.message)`);
+      check('chrome.runtime.openOptionsPage() resolves in Electron 45 without error', optsResult === 'ok', optsResult);
+      check('openOptionsPage focuses the existing options tab without duplicating', (await app.state()).shell.tabs.length === beforeCount);
+
+      // chrome.tabs.create({ url }) opens a same-origin extension tab in sp-alpha, and chrome.tabs.remove closes it.
+      const created = await app.page(optTab.id, `chrome.tabs.create({ url: 'menu.html', active: true })`);
+      check('chrome.tabs.create returns a Tab object with a valid id', Boolean(created && typeof created.id === 'number' && created.id > 0), created);
+      const menuTab = await app.item((i) => i.spaceId === 'sp-alpha' && i.url === `${env.origin}menu.html`, 8000, 'chrome.tabs.create tab');
+      check('chrome.tabs.create opens inside the calling extension space partition', menuTab.partition === 'persist:space-sp-alpha', menuTab);
+      await app.page(optTab.id, `chrome.tabs.remove(${created.id})`);
+      await waitFor(async () => !(await app.state()).items.some((i) => i.id === menuTab.id), 5000, 'tabs.remove to close tab');
+      check('chrome.tabs.remove closes the extension-opened tab cleanly', true);
+
+      await app.command({ type: 'close-item', id: optTab.id });
+    });
+
+    /* --- issue #9: Privacy Lock concealment, click-blocking, deliberate unlock, zero-reload restore --- */
+    await attempt('Privacy Lock hides non-exempt spaces in DOM, blocks switches, and restores without reload', async () => {
+      await app.command({ type: 'set-space-privacy-exempt', id: 'sp-alpha', exempt: true });
+      await app.command({ type: 'select-space', id: 'sp-bravo' });
+      const bravoBefore = (await app.state()).items.find((i) => i.spaceId === 'sp-bravo' && i.state === 'awake');
+      if (bravoBefore) await app.page(bravoBefore.id, 'window.__plockSurvives = "intact"');
+
+      await app.command({ type: 'privacy-lock', keepCurrent: false });
+      await waitFor(async () => Boolean((await app.state()).shell.privacyLock?.active), 5000, 'Privacy Lock to engage');
+      const lockedState = await app.state();
+      check('Privacy Lock switches off non-exempt Bravo onto exempt Alpha', lockedState.activeSpace === 'sp-alpha' && lockedState.shell.privacyLock?.hiddenCount === 2, lockedState.shell.privacyLock);
+
+      const domCheck = await app.seen(`(() => {
+        const hasBar = Boolean(document.querySelector('[data-k="privacy-lock-bar"]'));
+        if (!hasBar) return null;
+        const text = document.body.innerText;
+        return {
+          hasBar,
+          hasPill: Boolean(document.querySelector('[data-k="privacy-lock-pill"]')),
+          hasSummary: Boolean(document.querySelector('[data-k="rail-locked-summary"]')),
+          leaksBravo: /\\bBravo\\b/.test(text),
+          leaksCharlie: /\\bCharlie\\b/.test(text),
+          showsAlpha: /\\bAlpha\\b/.test(text),
+        };
+      })()`, 'Privacy Lock DOM');
+      check('Privacy Lock UI hides Bravo and Charlie from DOM while keeping exempt Alpha visible', domCheck.hasBar && domCheck.hasPill && domCheck.hasSummary && domCheck.showsAlpha && !domCheck.leaksBravo && !domCheck.leaksCharlie, domCheck);
+
+      // Selecting locked Bravo is blocked.
+      await app.command({ type: 'select-space', id: 'sp-bravo' });
+      check('switching to a locked space is blocked while Privacy Lock is active', (await app.state()).activeSpace === 'sp-alpha');
+
+      // Cancelling unlock keeps Privacy Lock engaged.
+      await app.ctl('answer', { confirm: false });
+      await app.command({ type: 'privacy-unlock' });
+      check('cancelling unlock keeps Privacy Lock active', Boolean((await app.state()).shell.privacyLock?.active));
+
+      // Confirming unlock restores Bravo and its live page state without reloading.
+      await app.ctl('answer', { confirm: true });
+      await app.command({ type: 'privacy-unlock' });
+      await waitFor(async () => (await app.state()).shell.privacyLock === null, 5000, 'Privacy Lock to unlock');
+      check('unlocking restores the previous active space (Bravo)', (await app.state()).activeSpace === 'sp-bravo');
+      if (bravoBefore) {
+        const marker = await app.page(bravoBefore.id, 'window.__plockSurvives');
+        check('unlocking restores hidden tabs without reloading (JS state intact)', marker === 'intact', marker);
+      }
+
+      // Restore initial state for subsequent E2E tests.
+      await app.command({ type: 'set-space-privacy-exempt', id: 'sp-alpha', exempt: false });
+      await app.command({ type: 'select-space', id: 'sp-alpha' });
+    });
+
     /* --- new tabs and popups opened by a page --- */
     await app.command({ type: 'select-space', id: 'sp-alpha' });
     await app.command({ type: 'new-tab', url: `${site.url}/opener` });

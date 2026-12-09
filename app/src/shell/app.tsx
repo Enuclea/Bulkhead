@@ -113,6 +113,8 @@ const P: Record<string, string> = {
   pause: '<rect x="6.5" y="5.5" width="3.8" height="13" rx="1" fill="currentColor" stroke="none"/><rect x="13.7" y="5.5" width="3.8" height="13" rx="1" fill="currentColor" stroke="none"/>',
   prev: '<path d="M6 6v12"/><polygon points="18 6 9 12 18 18" fill="currentColor" stroke="none"/>',
   next: '<path d="M18 6v12"/><polygon points="6 6 15 12 6 18" fill="currentColor" stroke="none"/>',
+  shield: '<path d="M12 3.5 5 6.5v5.2c0 4.4 3 7.6 7 8.8 4-1.2 7-4.4 7-8.8V6.5L12 3.5z"/><rect x="9.5" y="11" width="5" height="4" rx="1"/><path d="M10.5 11V9.5a1.5 1.5 0 0 1 3 0V11"/>',
+  lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8.5 11V7.5a3.5 3.5 0 0 1 7 0V11"/>',
 };
 
 function Icon({ name, cls = '' }: { name: string; cls?: string }) {
@@ -551,14 +553,17 @@ function AgentArea({ s }: { s: ShellState }) {
 function Rail({ s }: { s: ShellState }) {
   const tiles = s.railMode === 'tiles';
   const ed = editing.value;
+  const locked = s.privacyLock;
   const built = new Date(s.build.builtAt);
   const when = Number.isNaN(built.getTime()) ? s.build.builtAt : built.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
   return (
-    <aside class={`rail${tiles ? ' tiles' : ''}`} aria-label="Spaces" onContextMenu={menuAt('rail', null)}>
+    <aside class={`rail${tiles ? ' tiles' : ''}`} aria-label="Spaces" onContextMenu={locked ? undefined : menuAt('rail', null)}>
       <div class="rail-top drag">
-        <button class="rail-arr" data-k="arrange" aria-pressed={s.arranging} aria-label="Rearrange" title={s.arranging ? 'Done rearranging' : 'Rearrange: drag spaces, groups and apps into place'} onClick={() => send({ type: 'arrange', on: !s.arranging })}>
-          <Icon name="arrange" />
-        </button>
+        {!locked ? (
+          <button class="rail-arr" data-k="arrange" aria-pressed={s.arranging} aria-label="Rearrange" title={s.arranging ? 'Done rearranging' : 'Rearrange: drag spaces, groups and apps into place'} onClick={() => send({ type: 'arrange', on: !s.arranging })}>
+            <Icon name="arrange" />
+          </button>
+        ) : null}
         <div class="rail-mode" role="group" aria-label="Rail layout">
           <button data-k="rail-list" aria-pressed={!tiles} aria-label="List" title="List: icon and name" onClick={() => send({ type: 'rail-mode', mode: 'list' })}>
             <Icon name="rows" />
@@ -572,8 +577,14 @@ function Rail({ s }: { s: ShellState }) {
         {s.rail.map((item, i) => (
           <RailEntry key={item.kind === 'spaces' ? `loose-${i}` : item.id} item={item} tiles={tiles} />
         ))}
-        {ed?.kind === 'new-space' && ed.id === null ? <NewSpace group={null} /> : null}
-        {ed?.kind === 'new-group' ? (
+        {locked ? (
+          <button class="rail-locked" data-k="rail-locked-summary" title="Privacy Lock is active. Click to unlock." onClick={() => send({ type: 'privacy-unlock' })}>
+            <Icon name="lock" />
+            <span>{locked.hiddenCount === 1 ? '1 Space hidden' : `${locked.hiddenCount} Spaces hidden`}</span>
+          </button>
+        ) : null}
+        {!locked && ed?.kind === 'new-space' && ed.id === null ? <NewSpace group={null} /> : null}
+        {!locked && ed?.kind === 'new-group' ? (
           <NameInput
             initial=""
             placeholder="New group name"
@@ -587,10 +598,12 @@ function Rail({ s }: { s: ShellState }) {
       </div>
       <AgentArea s={s} />
       <div class="rail-foot">
-        <button class="add" data-k="add-space" onClick={() => (editing.value = { kind: 'new-space', id: null })}>
-          <Icon name="plus" />
-          Add space
-        </button>
+        {!locked ? (
+          <button class="add" data-k="add-space" onClick={() => (editing.value = { kind: 'new-space', id: null })}>
+            <Icon name="plus" />
+            Add space
+          </button>
+        ) : null}
         <div class="build" data-k="build" title={`${s.build.engine ?? ''}\nBuilt ${s.build.builtAt}`}>
           Bulkhead {s.build.version} · {s.build.commit}
           <br />
@@ -610,12 +623,14 @@ function Action({ a }: { a: ActionState }) {
       class="ib"
       data-k={`action-${a.extensionId}`}
       aria-label={a.title}
-      title={`${a.title}${a.lock ? ` (${a.lock})` : ''}`}
-      disabled={!a.hasPopup}
+      title={`${a.title}${a.lock ? ` (${a.lock})` : ''}${a.hasOptions ? ' · Right-click for Settings' : ''}`}
+      disabled={!a.hasPopup && !a.hasOptions}
       onClick={(e) => {
         const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-        send({ type: 'action-popup', extensionId: a.extensionId, anchor: { right: r.right, bottom: r.bottom } });
+        if (a.hasPopup) send({ type: 'action-popup', extensionId: a.extensionId, anchor: { right: r.right, bottom: r.bottom } });
+        else if (a.hasOptions) send({ type: 'extension-options', extensionId: a.extensionId });
       }}
+      onContextMenu={menuAt('action', a.extensionId)}
     >
       {a.icon ? <img src={a.icon} alt="" /> : <span>{a.name.slice(0, 1)}</span>}
       {a.badge ? <span class="badge" style={a.badgeColor ? { background: a.badgeColor } : undefined}>{a.badge}</span> : null}
@@ -714,7 +729,7 @@ function AddressRow({ s }: { s: ShellState }) {
           data-k="address"
           style={hovering ? { display: 'none' } : undefined}
           value={shown}
-          placeholder={s.space ? `Search or type an address in ${s.space.name}` : 'Add a space to start'}
+          placeholder={s.space ? `Search or type an address in ${s.space.name}` : s.privacyLock ? 'Privacy Lock is on' : 'Add a space to start'}
           disabled={!s.space}
           spellcheck={false}
           autocomplete="off"
@@ -885,6 +900,29 @@ function AddressRow({ s }: { s: ShellState }) {
           <Icon name="search" />
         </button>
         {s.downloads ? <Downloads d={s.downloads} /> : null}
+        {s.privacyLock ? (
+          <button
+            class="plock-pill"
+            data-k="privacy-lock-pill"
+            aria-label="Privacy Lock is on. Click to unlock."
+            title="Privacy Lock is on (⌥⌘L) · Click to unlock"
+            onClick={() => send({ type: 'privacy-unlock' })}
+          >
+            <Icon name="shield" />
+            <span>Privacy Lock</span>
+          </button>
+        ) : (
+          <button
+            class="ib"
+            data-k="privacy-lock"
+            aria-label="Privacy Lock"
+            title="Privacy Lock (⌥⌘L) · Right-click to keep current Space"
+            onClick={() => send({ type: 'privacy-lock', keepCurrent: false })}
+            onContextMenu={menuAt('privacy-lock', null)}
+          >
+            <Icon name="shield" />
+          </button>
+        )}
         {s.actions.map((x) => (
           <Action key={x.extensionId} a={x} />
         ))}
@@ -1743,7 +1781,7 @@ function paintWheel(canvas: HTMLCanvasElement, v: number): void {
 // Drawn in the stage, in place of the page. For a Space it edits appearance (colour & icon); for
 // an App or Companion App it is the full Properties sheet (Name, Exact Home URL, Mode, Sleep
 // Policy, Status Bar Count & Count Source, Icon, and Remembered Agent Sites).
-function Look({ l, colors }: { l: LookView; colors: string[] }) {
+function Look({ l, colors, locked }: { l: LookView; colors: string[]; locked: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const wheel = useRef<HTMLCanvasElement>(null);
   const urlInput = useRef<HTMLTextAreaElement>(null);
@@ -2125,6 +2163,22 @@ function Look({ l, colors }: { l: LookView; colors: string[] }) {
                 <span>Ignore in media controls</span>
               </label>
             </div>
+          </section>
+        ) : null}
+        {isSpace ? (
+          <section class="look-privacy" data-k="look-privacy-lock">
+            <h3>Privacy Lock</h3>
+            <label class="prop-check">
+              <input
+                type="checkbox"
+                data-k="look-privacy-exempt"
+                checked={Boolean(l.privacyLockExempt)}
+                disabled={locked}
+                onChange={(e) => send({ type: 'set-space-privacy-exempt', id: l.id, exempt: (e.currentTarget as HTMLInputElement).checked })}
+              />
+              <span>Visible during Privacy Lock</span>
+            </label>
+            <p class="prop-hint">Keep this Space and its tabs accessible when Privacy Lock hides other Spaces during screen sharing.</p>
           </section>
         ) : null}
         {isSpace ? (
@@ -2762,7 +2816,7 @@ function Stage({ s }: { s: ShellState }) {
     };
   }, []);
   // The stage moves when a bar above it appears or goes.
-  const bars = `${Boolean(s.configProblem)}${Boolean(s.notice)}${s.arranging}${Boolean(s.signIn)}${Boolean(s.find)}${Boolean(s.watch)}${Boolean(s.warp)}${editing.value?.kind === 'new-agent' || editing.value?.kind === 'new-remote-agent'}`;
+  const bars = `${Boolean(s.privacyLock)}${Boolean(s.configProblem)}${Boolean(s.notice)}${s.arranging}${Boolean(s.signIn)}${Boolean(s.find)}${Boolean(s.watch)}${Boolean(s.warp)}${editing.value?.kind === 'new-agent' || editing.value?.kind === 'new-remote-agent'}`;
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -2776,8 +2830,29 @@ function Stage({ s }: { s: ShellState }) {
   if (s.switcher) body = <Switcher entries={s.switcher} />;
   else if (s.region) body = <Region image={s.region} />;
   else if (s.markup) body = <Markup image={s.markup} />;
-  else if (s.look) body = <Look l={s.look} colors={s.colors} />;
-  else if (!sp) {
+  else if (s.look) body = <Look l={s.look} colors={s.colors} locked={Boolean(s.privacyLock)} />;
+  else if (s.privacyLock && !sp) {
+    const pl = s.privacyLock;
+    body = (
+      <div class="empty plock-screen" data-k="privacy-lock-screen">
+        <span class="plock-hero">
+          <Icon name="shield" />
+        </span>
+        <h2>Privacy Lock is on</h2>
+        <p>
+          {pl.hiddenCount === 1 ? '1 Space is hidden.' : `${pl.hiddenCount} Spaces are hidden.`} Open tabs stay live in the background and return without reloading when you unlock.
+        </p>
+        {pl.onePasswordDetail ? (
+          <p class={`plock-1p st-${pl.onePassword}`} data-k="privacy-lock-screen-1p">
+            {pl.onePasswordDetail}
+          </p>
+        ) : null}
+        <button class="btn primary" data-k="privacy-lock-screen-unlock" onClick={() => send({ type: 'privacy-unlock' })}>
+          Unlock Privacy Lock…
+        </button>
+      </div>
+    );
+  } else if (!sp) {
     body = (
       <div class="empty">
         <h2>No spaces yet</h2>
@@ -2996,6 +3071,26 @@ function Shell() {
         </div>
         <SitePrompts s={s} />
         <TabStrip s={s} />
+        {s.privacyLock ? (
+          <div class="bar plock" data-k="privacy-lock-bar" role="status" aria-label="Privacy Lock active">
+            <span class="plock-title">
+              <Icon name="shield" />
+              <b>Privacy Lock</b>
+              <span class="plock-count" data-k="privacy-lock-count">
+                {s.privacyLock.hiddenCount === 1 ? '1 Space hidden' : `${s.privacyLock.hiddenCount} Spaces hidden`}
+              </span>
+            </span>
+            {s.privacyLock.onePasswordDetail ? (
+              <span class={`plock-1p st-${s.privacyLock.onePassword}`} data-k="privacy-lock-1p" data-status={s.privacyLock.onePassword}>
+                {s.privacyLock.onePasswordDetail}
+              </span>
+            ) : null}
+            <span class="grow" />
+            <button class="btn primary" data-k="privacy-unlock" onClick={() => send({ type: 'privacy-unlock' })}>
+              Unlock…
+            </button>
+          </div>
+        ) : null}
         {s.configProblem ? (
           <div class="bar warn" data-k="config-problem">
             <span>Changes aren’t being saved: {s.configProblem}. Fix the file, or replace it with the layout on screen.</span>

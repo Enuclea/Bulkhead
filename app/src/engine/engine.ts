@@ -209,6 +209,7 @@ export type ActionState = {
   badge: string;
   badgeColor: string;
   hasPopup: boolean;
+  hasOptions: boolean;
   // 1Password only: what its icon says about the lock.
   lock: 'locked' | 'unlocked' | null;
 };
@@ -245,11 +246,35 @@ export interface EngineDownload {
   onChange(listener: () => void): void;
 }
 
+export type ExtensionTabResult = { id: number; url: string; title: string; active: boolean };
+
 export type EngineEvents = {
   // An extension's toolbar button changed in a space.
   action: (spaceId: string) => void;
   // A download is starting. Listeners run before the engine decides where it goes.
   download: (download: EngineDownload) => void;
+  // An extension in a space asked to open, update, or close a tab in its own space.
+  'extension-open-tab': (request: {
+    spaceId: string;
+    extensionId: string;
+    url: string;
+    active: boolean;
+    resolve: (tab: ExtensionTabResult | null) => void;
+  }) => void;
+  'extension-update-tab': (request: {
+    spaceId: string;
+    extensionId: string;
+    tabId: number;
+    url?: string;
+    active?: boolean;
+    resolve: (tab: ExtensionTabResult | null) => void;
+  }) => void;
+  'extension-close-tab': (request: {
+    spaceId: string;
+    extensionId: string;
+    tabId: number;
+    resolve: (ok: boolean) => void;
+  }) => void;
 };
 
 export interface Engine {
@@ -310,6 +335,10 @@ export interface Engine {
   actions(spaceId: string, activeView: EngineView | null): ActionState[];
   // Opens the extension's popup under its toolbar button; `anchor` is in window coordinates.
   openActionPopup(spaceId: string, extensionId: string, anchor: { right: number; bottom: number }): void;
+  // Closes any open extension action popups across all spaces.
+  closeActionPopups(): void;
+  // Opens the extension's declared options/settings page as a tab in its space.
+  openExtensionOptions(spaceId: string, extensionId: string): boolean;
 
   /* ---------- a page in an agent's hands ---------- */
 

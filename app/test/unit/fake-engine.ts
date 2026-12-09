@@ -257,6 +257,8 @@ export class FakeEngine implements Engine {
   readonly wiped: string[] = [];
   readonly extensions = new Map<string, string[]>();
   readonly popups: string[] = [];
+  readonly optionsOpened: string[] = [];
+  popupsClosed = 0;
   // Certificates the product said to accept: "space server" → fingerprint. And the views a test
   // says were let through on one.
   readonly trusted = new Map<string, string>();
@@ -403,11 +405,22 @@ export class FakeEngine implements Engine {
   }
 
   actions(spaceId: string): ActionState[] {
-    return (this.extensions.get(spaceId) ?? []).map((dir) => ({ extensionId: `id-of-${dir}`, name: dir, title: dir, icon: null, badge: '', badgeColor: '', hasPopup: true, lock: null }));
+    return (this.extensions.get(spaceId) ?? []).map((dir) => ({ extensionId: `id-of-${dir}`, name: dir, title: dir, icon: null, badge: '', badgeColor: '', hasPopup: true, hasOptions: true, lock: null }));
   }
 
   openActionPopup(spaceId: string, extensionId: string): void {
     this.popups.push(`${spaceId}/${extensionId}`);
+  }
+
+  closeActionPopups(): void {
+    this.popupsClosed += 1;
+  }
+
+  openExtensionOptions(spaceId: string, extensionId: string): boolean {
+    const list = this.extensions.get(spaceId) ?? [];
+    if (!list.some((dir) => `id-of-${dir}` === extensionId)) return false;
+    this.optionsOpened.push(`${spaceId}/${extensionId}`);
+    return true;
   }
 
   trustCertificate(partition: Partition, server: string, fingerprint: string): void {
@@ -434,6 +447,31 @@ export class FakeEngine implements Engine {
     let set = this.listeners.get(event);
     if (!set) this.listeners.set(event, (set = new Set()));
     set.add(listener);
+  }
+
+  // Simulates an extension asking to open a tab in its space (e.g. chrome.tabs.create / openOptionsPage).
+  extensionOpenTab(spaceId: string, extensionId: string, url: string, active = true): Promise<{ id: number; url: string; title: string; active: boolean } | null> {
+    return new Promise((resolve) => {
+      const ls = this.listeners.get('extension-open-tab');
+      if (!ls?.size) return resolve(null);
+      for (const l of ls) l({ spaceId, extensionId, url, active, resolve });
+    });
+  }
+
+  extensionUpdateTab(spaceId: string, extensionId: string, tabId: number, patch: { url?: string; active?: boolean }): Promise<{ id: number; url: string; title: string; active: boolean } | null> {
+    return new Promise((resolve) => {
+      const ls = this.listeners.get('extension-update-tab');
+      if (!ls?.size) return resolve(null);
+      for (const l of ls) l({ spaceId, extensionId, tabId, ...patch, resolve });
+    });
+  }
+
+  extensionCloseTab(spaceId: string, extensionId: string, tabId: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      const ls = this.listeners.get('extension-close-tab');
+      if (!ls?.size) return resolve(false);
+      for (const l of ls) l({ spaceId, extensionId, tabId, resolve });
+    });
   }
 
   // A page starts a download, as a click on a file's link does.

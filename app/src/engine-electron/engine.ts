@@ -20,6 +20,7 @@ import { withoutHints } from '../core/user-agent.ts';
 import { afterEmit } from './after-emit.ts';
 import { routeFrames } from './extensions/bridge.ts';
 import { SpaceExtensions } from './extensions/host.ts';
+import { extensionOrigin } from './extensions/bridge.ts';
 import * as life from './lifecycle.ts';
 import { cookieFile, restoreSessionCookies, saveSessionCookies, type CookieCodec } from './session-cookies.ts';
 
@@ -795,6 +796,46 @@ export class ElectronEngine implements Engine {
         changed: () => this.emit('action', spaceId),
         window: this.opts.window,
         takesKeyboard: () => this.opts.takesKeyboard?.() ?? true,
+        openTab: (req) =>
+          new Promise((resolve) => {
+            const ls = this.listeners.get('extension-open-tab');
+            if (!ls?.size) return resolve(null);
+            let settled = false;
+            const done = (tab: Parameters<Parameters<EngineEvents['extension-open-tab']>[0]['resolve']>[0]) => {
+              if (settled) return;
+              settled = true;
+              resolve(tab);
+            };
+            this.emit('extension-open-tab', { spaceId, ...req, resolve: done });
+          }),
+        updateTab: (req) =>
+          new Promise((resolve) => {
+            const ls = this.listeners.get('extension-update-tab');
+            if (!ls?.size) return resolve(null);
+            let settled = false;
+            const done = (tab: Parameters<Parameters<EngineEvents['extension-update-tab']>[0]['resolve']>[0]) => {
+              if (settled) return;
+              settled = true;
+              resolve(tab);
+            };
+            this.emit('extension-update-tab', { spaceId, ...req, resolve: done });
+          }),
+        closeTab: (req) =>
+          new Promise((resolve) => {
+            const ls = this.listeners.get('extension-close-tab');
+            if (!ls?.size) return resolve(false);
+            let settled = false;
+            const done = (ok: boolean) => {
+              if (settled) return;
+              settled = true;
+              resolve(ok);
+            };
+            this.emit('extension-close-tab', { spaceId, ...req, resolve: done });
+          }),
+        onPopupFocus: (focused) => {
+          if (focused) this.windowFocus(1);
+          else this.checkFocus();
+        },
       }),
       hints: new HintMemory(),
       trusted: new Map(),
@@ -1478,7 +1519,12 @@ export class ElectronEngine implements Engine {
   // fills in a sign-in popup like anywhere else.
   private wireOpens(rec: PartitionRecord, wc: WebContents, owner: ElectronView): void {
     wc.setWindowOpenHandler((details) => {
-      if (details.url !== 'about:blank' && details.url !== '' && !isAllowedUrl(details.url)) return { action: 'deny' };
+      const sameExtensionOrigin = (() => {
+        const cur = extensionOrigin(wc.getURL());
+        const next = extensionOrigin(details.url);
+        return Boolean(cur && next && cur === next);
+      })();
+      if (details.url !== 'about:blank' && details.url !== '' && !isAllowedUrl(details.url) && !sameExtensionOrigin) return { action: 'deny' };
       // A page in an agent's hands opens only what its guard allows, and never a window of its
       // own: what it opens is a tab, in the same hands, held to the same guard before it loads
       // anything.
@@ -2285,8 +2331,21 @@ export class ElectronEngine implements Engine {
     this.partitions.get(spaceId)?.extensions.openPopup(extensionId, anchor);
   }
 
+  openExtensionOptions(spaceId: string, extensionId: string): boolean {
+    return this.partitions.get(spaceId)?.extensions.openOptionsPage(extensionId) ?? false;
+  }
+
   closeActionPopups(): void {
     for (const rec of this.partitions.values()) rec.extensions.closePopup();
+  }
+
+  // Returns live lock states reported by loaded extensions across all open spaces.
+  extensionLockStates(): { spaceId: string; extensionId: string; name: string; lock: 'locked' | 'unlocked' | null }[] {
+    const out: { spaceId: string; extensionId: string; name: string; lock: 'locked' | 'unlocked' | null }[] = [];
+    for (const [spaceId, rec] of this.partitions) {
+      for (const s of rec.extensions.lockStates()) out.push({ spaceId, ...s });
+    }
+    return out;
   }
 
   /* ---------- for the host ---------- */

@@ -34,6 +34,7 @@ export type RailSpace = {
   muted: boolean;
   incognito: boolean;
   hideCompanion: boolean;
+  privacyLockExempt: boolean;
   tabs: number;
 };
 
@@ -374,6 +375,8 @@ export type LookView = {
   // An app from a template: the template's name and how many spaces a change reaches.
   template: string | null;
   usedIn: number;
+  // A space's: whether it remains visible when Privacy Lock hides other spaces.
+  privacyLockExempt?: boolean;
   // For promoted Apps & Companion Apps: identity, exact home URL, live URL, mode, lifecycle, count, and remembered agent sites.
   spaceName?: string | null;
   incognito?: boolean;
@@ -429,6 +432,19 @@ export type ActiveView = {
   template: { name: string; usedIn: number; version: number } | null;
 };
 
+export type OnePasswordLockStatus = 'locked' | 'already_locked' | 'manual' | 'none';
+
+export type PrivacyLockView = {
+  active: true;
+  // Number of non-exempt spaces currently concealed.
+  hiddenCount: number;
+  // Space explicitly kept visible when engaging "Keep Current Space", if any.
+  keptSpaceId: string | null;
+  // Honest 1Password lock status: only 'locked'/'already_locked' when actually confirmed.
+  onePassword: OnePasswordLockStatus;
+  onePasswordDetail: string;
+};
+
 export type ShellState = {
   build: BuildInfo;
   theme: ThemeName;
@@ -465,6 +481,8 @@ export type ShellState = {
   markup: string | null;
   // The appearance panel, while it's open.
   look: LookView | null;
+  // Privacy Lock (screen-share & remote-support safe mode), while engaged.
+  privacyLock: PrivacyLockView | null;
   // Rearranging is on: spaces, groups and apps can be dragged. Off, nothing in the layout moves.
   arranging: boolean;
   // The notice is about the last screenshot: it offers to copy it again and to mark it up.
@@ -528,6 +546,9 @@ export type Command =
   | { type: 'set-space-lifecycle'; id: string; kind: 'tabs' | 'apps'; policy?: PolicyName }
   | { type: 'set-space-incognito'; id: string; on: boolean }
   | { type: 'set-space-companion'; id: string; hidden: boolean }
+  | { type: 'set-space-privacy-exempt'; id: string; exempt: boolean }
+  | { type: 'privacy-lock'; keepCurrent?: boolean }
+  | { type: 'privacy-unlock' }
   | { type: 'mute-space'; id: string; muted?: boolean }
   | { type: 'close-space'; id: string }
   | { type: 'add-group'; name: string }
@@ -588,6 +609,7 @@ export type Command =
   | { type: 'set-app-group'; id: string; group?: string }
   | { type: 'set-app-group-lifecycle'; id: string; policy?: PolicyName }
   | { type: 'action-popup'; extensionId: string; anchor: { right: number; bottom: number } }
+  | { type: 'extension-options'; extensionId: string }
   | { type: 'stage'; rect: Rect | null }
   | { type: 'companion-stage'; rect: Rect | null }
   | { type: 'companion-open'; id: string }
@@ -710,6 +732,9 @@ const SPEC: Record<Command['type'], Record<string, Field>> = {
   'set-space-lifecycle': { id: 'string', kind: ['tabs', 'apps'], policy: 'policy?' },
   'set-space-incognito': { id: 'string', on: 'boolean' },
   'set-space-companion': { id: 'string', hidden: 'boolean' },
+  'set-space-privacy-exempt': { id: 'string', exempt: 'boolean' },
+  'privacy-lock': { keepCurrent: 'boolean?' },
+  'privacy-unlock': {},
   'mute-space': { id: 'string', muted: 'boolean?' },
   'close-space': { id: 'string' },
   'add-group': { name: 'string' },
@@ -766,6 +791,7 @@ const SPEC: Record<Command['type'], Record<string, Field>> = {
   'set-app-group': { id: 'string', group: 'string?' },
   'set-app-group-lifecycle': { id: 'string', policy: 'policy?' },
   'action-popup': { extensionId: 'string', anchor: 'anchor' },
+  'extension-options': { extensionId: 'string' },
   stage: { rect: 'rect?' },
   'companion-stage': { rect: 'rect?' },
   'companion-open': { id: 'string' },
