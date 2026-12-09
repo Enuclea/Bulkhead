@@ -619,7 +619,7 @@ export class ElectronEngine implements Engine {
     ipcMain.on('bulkhead:may-print', (e) => {
       const v = this.views.get(e.sender.id);
       const senderSpace = v?.partition.spaceId ?? this.bySession.get(e.sender.session)?.spaceId;
-      if (senderSpace && this.hiddenSpaces.has(senderSpace)) {
+      if (senderSpace && this.isPartitionHidden(senderSpace)) {
         e.returnValue = false;
         return;
       }
@@ -901,8 +901,8 @@ export class ElectronEngine implements Engine {
     const { session: ses, spaceId } = rec;
     const perms = this.opts.permissions;
     ses.setPermissionRequestHandler((wc, permission, callback, details) => {
-      // A space concealed by Privacy Lock may never raise native permission sheets or gain new grants.
-      if (this.hiddenSpaces.has(spaceId)) return callback(false);
+      // A space concealed by Privacy Lock (including its incognito companion partitions) may never raise native permission sheets or gain new grants.
+      if (this.isPartitionHidden(spaceId)) return callback(false);
       const origin = originOf(details.requestingUrl || wc?.getURL());
       // A page in an agent's hands is given nothing, whatever its site was allowed before: not
       // the camera or the clipboard, and not the ones that are otherwise free (full screen could
@@ -930,7 +930,7 @@ export class ElectronEngine implements Engine {
       perms.request(spaceId, origin, permission).then(decide, () => decide(false));
     });
     ses.setPermissionCheckHandler((wc, permission, requestingOrigin) => {
-      if (this.hiddenSpaces.has(spaceId)) return false;
+      if (this.isPartitionHidden(spaceId)) return false;
       if (wc && this.views.get(wc.id)?.guard) return false;
       if (requestingOrigin.startsWith('chrome-extension://')) return rec.extensions.allowsPermission(requestingOrigin, permission);
       if (ALWAYS.has(permission)) return true;
@@ -1531,8 +1531,8 @@ export class ElectronEngine implements Engine {
   // fills in a sign-in popup like anywhere else.
   private wireOpens(rec: PartitionRecord, wc: WebContents, owner: ElectronView): void {
     wc.setWindowOpenHandler((details) => {
-      // A space concealed by Privacy Lock must never open new popups or tabs onto the screen.
-      if (this.hiddenSpaces.has(rec.spaceId)) return { action: 'deny' };
+      // A space concealed by Privacy Lock (including its incognito companion partitions) must never open new popups or tabs onto the screen.
+      if (this.isPartitionHidden(rec.spaceId)) return { action: 'deny' };
       const sameExtensionOrigin = (() => {
         const cur = extensionOrigin(wc.getURL());
         const next = extensionOrigin(details.url);
@@ -1831,7 +1831,7 @@ export class ElectronEngine implements Engine {
   // Whether a page's own print() may bring up the print panel: only where you are at the page.
   // (A page the engine doesn't know is a window of its own in front of you.)
   private mayPrint(v: ElectronView | undefined): boolean {
-    if (v && this.hiddenSpaces.has(v.partition.spaceId)) return false;
+    if (v && this.isPartitionHidden(v.partition.spaceId)) return false;
     return !v || this.yours(v);
   }
 
@@ -1911,8 +1911,8 @@ export class ElectronEngine implements Engine {
     }
     wc.removeAllListeners('-run-dialog');
     wc.on('-run-dialog', (info: DialogInfo, answer: DialogAnswer) => {
-      // A space concealed by Privacy Lock must never raise modal alert()/confirm() sheets over the window.
-      if (this.hiddenSpaces.has(v.partition.spaceId)) {
+      // A space concealed by Privacy Lock (including its incognito companion partitions) must never raise modal alert()/confirm() sheets over the window.
+      if (this.isPartitionHidden(v.partition.spaceId)) {
         const kind = String(info?.dialogType ?? 'alert');
         try {
           answer(kind === 'alert', '');
@@ -2362,6 +2362,18 @@ export class ElectronEngine implements Engine {
     return this.partitions.get(spaceId)?.extensions.openOptionsPage(extensionId) ?? false;
   }
 
+  // Whether a partition key (either a Space id or an incognito companion side partition
+  // `${spaceId}.cg.${groupId}`) belongs to a Space currently concealed by Privacy Lock.
+  private isPartitionHidden(partitionKey: string): boolean {
+    if (this.hiddenSpaces.has(partitionKey)) return true;
+    const cg = partitionKey.indexOf('.cg.');
+    return cg > 0 && this.hiddenSpaces.has(partitionKey.slice(0, cg));
+  }
+
+  private matchesSpaceOrSide(partitionKey: string, spaceId: string): boolean {
+    return partitionKey === spaceId || partitionKey.startsWith(`${spaceId}.cg.`);
+  }
+
   // Suppresses alert()/confirm() on secondary popup BrowserWindows while their Space is hidden.
   private suppressHiddenDialogs(wc: WebContents, spaceId: string): void {
     const raw = wc as unknown as { listeners(name: string): DialogListener[]; removeAllListeners(name: string): void; on(name: string, listener: (...args: any[]) => void): void };
@@ -2369,7 +2381,7 @@ export class ElectronEngine implements Engine {
     if (builtin.length === 0) return;
     raw.removeAllListeners('-run-dialog');
     raw.on('-run-dialog', (info: DialogInfo, answer: DialogAnswer) => {
-      if (this.hiddenSpaces.has(spaceId)) {
+      if (this.isPartitionHidden(spaceId)) {
         const kind = String(info?.dialogType ?? 'alert');
         try {
           answer(kind === 'alert', '');
@@ -2384,7 +2396,7 @@ export class ElectronEngine implements Engine {
     if (hidden) {
       this.hiddenSpaces.add(spaceId);
       for (const v of this.views.values()) {
-        if (v.partition.spaceId !== spaceId) continue;
+        if (!this.matchesSpaceOrSide(v.partition.spaceId, spaceId)) continue;
         this.dropDialog(v, true);
         for (const child of v.windows) {
           if (!child.isDestroyed() && child.isVisible()) {
@@ -2397,7 +2409,8 @@ export class ElectronEngine implements Engine {
     }
     this.hiddenSpaces.delete(spaceId);
     for (const v of this.views.values()) {
-      if (v.partition.spaceId !== spaceId) continue;
+      if (!this.matchesSpaceOrSide(v.partition.spaceId, spaceId)) continue;
+      if (this.isPartitionHidden(v.partition.spaceId)) continue;
       for (const child of v.windows) {
         if (this.hiddenPopups.delete(child) && !child.isDestroyed()) {
           if (this.opts.takesKeyboard?.() ?? true) child.show();

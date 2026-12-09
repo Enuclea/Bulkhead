@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Browser, appItemId, type ConfigPort, type StatePort } from '../../src/browser/browser.ts';
+import { Browser, appItemId, sideKey, type ConfigPort, type StatePort } from '../../src/browser/browser.ts';
 import { emptyState } from '../../src/browser/state.ts';
 import { parseCommand, type Command, type OnePasswordLockStatus } from '../../src/browser/shell-state.ts';
 import { validateConfig } from '../../src/config/schema.ts';
@@ -35,7 +35,10 @@ function makeConfig(opts: { exemptSpaces?: string[] } = {}): Config {
         color: '#00b8a1',
         privacy_lock_exempt: exempt.has('sp-contoso') ? true : undefined,
         apps: [{ id: 'app-portal', name: 'Contoso Portal', url: 'https://portal.contoso.example/', mode: 'follow', count: true }],
-        companion_groups: [{ id: 'cg-contoso', name: 'Contoso Panel', apps: [{ id: 'app-cpanel', name: 'CPanel', url: 'https://panel.contoso.example/', mode: 'follow' }] }],
+        companion_groups: [
+          { id: 'cg-contoso', name: 'Contoso Panel', apps: [{ id: 'app-cpanel', name: 'CPanel', url: 'https://panel.contoso.example/', mode: 'follow' }] },
+          { id: 'cg-contoso-incog', name: 'Contoso Scratch', incognito: true, apps: [{ id: 'app-cscratch', name: 'CScratch', url: 'https://scratch.contoso.example/', mode: 'follow' }] },
+        ],
       },
       {
         id: 'sp-fabrikam',
@@ -316,4 +319,26 @@ test('Deliberate unlock stays locked when authentication is cancelled, and hones
   assert.equal(h.authCalls, 2);
   assert.equal(h.browser.shellState().privacyLock, null);
   assert.equal(h.browser.shellState().space?.id, 'sp-contoso');
+});
+
+test('Privacy Lock hides incognito companion side partitions of locked Spaces while keeping exempt Space companions allowed', async () => {
+  const h = makeHarness({ exemptSpaces: ['sp-ops'] });
+  h.browser.start();
+  await h.run({ type: 'stage', rect: STAGE });
+
+  // Open Contoso's incognito companion so its side partition (`sp-contoso.cg.cg-contoso-incog`) is live.
+  await h.run({ type: 'select-space', id: 'sp-contoso' });
+  await h.run({ type: 'companion-open', id: 'cg-contoso-incog' });
+  const contosoSide = sideKey('sp-contoso', 'cg-contoso-incog');
+  assert.ok(h.engine.hasPartition(contosoSide), 'incognito companion side partition should exist');
+
+  await h.run({ type: 'privacy-lock' });
+  assert.ok(h.engine.hiddenSpaces.has('sp-contoso'), 'owning locked Space should be hidden in engine');
+  assert.ok(h.engine.hiddenSpaces.has(contosoSide), 'incognito companion side partition should be hidden in engine');
+  assert.equal(h.browser.isSpaceAllowed(contosoSide), false, 'locked Space side partition must be disallowed');
+  assert.equal(h.browser.isSpaceAllowed(sideKey('sp-ops', 'cg-ops')), true, 'exempt Space side partition must remain allowed');
+
+  await h.run({ type: 'privacy-unlock' });
+  assert.equal(h.engine.hiddenSpaces.size, 0, 'unlocking must clear both Space and side partition concealment');
+  assert.equal(h.browser.isSpaceAllowed(contosoSide), true);
 });

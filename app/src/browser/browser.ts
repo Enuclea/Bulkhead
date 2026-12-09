@@ -629,13 +629,16 @@ export class Browser {
 
   /* ---------- privacy lock ---------- */
 
-  // Whether a space may be seen or interacted with right now. When Privacy Lock is off, every
-  // space is allowed. When Privacy Lock is on, only spaces marked `privacy_lock_exempt` (plus the
-  // space explicitly kept via "Lock (Keep Current Space)") are allowed.
+  // Whether a space (or an incognito companion side partition `${spaceId}.cg.${groupId}`) may be
+  // seen or interacted with right now. When Privacy Lock is off, every space is allowed. When
+  // Privacy Lock is on (an ephemeral screen-share session lock; restarting Bulkhead starts fresh),
+  // only spaces marked `privacy_lock_exempt` (plus the space explicitly kept via "Lock (Keep
+  // Current Space)") are allowed.
   isSpaceAllowed(spaceId: string): boolean {
     if (!this.privacyLock) return true;
-    if (this.privacyLock.keptSpaceId === spaceId) return true;
-    const space = spaceById(this.config, spaceId);
+    const owner = sideOwnerSpaceId(spaceId);
+    if (this.privacyLock.keptSpaceId === owner) return true;
+    const space = spaceById(this.config, owner);
     return Boolean(space?.privacy_lock_exempt);
   }
 
@@ -697,11 +700,14 @@ export class Browser {
       if (next) this.ensureOpen(next);
     }
 
-    // Conceal every locked space at the engine layer FIRST (hides existing sized popups, blocks
-    // new popups, permission sheets, alert()/confirm() dialogs, and print panels).
-    for (const s of this.config.spaces) {
-      if (!this.isSpaceAllowed(s.id)) this.engine.setSpaceHidden(s.id, true);
-    }
+    // Conceal every locked space AND its incognito companion side partitions (plus agent spaces)
+    // at the engine layer FIRST (hides existing sized popups, blocks new popups, permission
+    // sheets, alert()/confirm() dialogs, and print panels).
+    const toHide = new Set<string>();
+    for (const s of this.config.spaces) if (!this.isSpaceAllowed(s.id)) toHide.add(s.id);
+    for (const id of this.spaces.keys()) if (!this.isSpaceAllowed(id)) toHide.add(id);
+    for (const side of this.sides) if (!this.isSpaceAllowed(side)) toHide.add(side);
+    for (const id of toHide) this.engine.setSpaceHidden(id, true);
 
     // Immediately detach any visible WebContentsView from locked spaces so nothing flashes.
     for (const item of this.items.values()) {
@@ -755,7 +761,11 @@ export class Browser {
     if (!ok || this.privacyLock !== lock) return;
 
     this.privacyLock = null;
-    for (const s of this.config.spaces) this.engine.setSpaceHidden(s.id, false);
+    const toUnhide = new Set<string>();
+    for (const s of this.config.spaces) toUnhide.add(s.id);
+    for (const id of this.spaces.keys()) toUnhide.add(id);
+    for (const side of this.sides) toUnhide.add(side);
+    for (const id of toUnhide) this.engine.setSpaceHidden(id, false);
     // Restore the space that was active before lock if we had switched away from it.
     if (lock.previousSpaceId && this.spaces.has(lock.previousSpaceId)) {
       const wasHidden = !lock.keptSpaceId && !spaceById(this.config, lock.previousSpaceId)?.privacy_lock_exempt;
@@ -6629,6 +6639,11 @@ function pngSize(png: Uint8Array): { width: number; height: number } | null {
 // The name of the throwaway identity an incognito companion group lives in.
 export function sideKey(spaceId: string, groupId: string): string {
   return `${spaceId}.cg.${groupId}`;
+}
+
+export function sideOwnerSpaceId(key: string): string {
+  const idx = key.indexOf('.cg.');
+  return idx > 0 ? key.slice(0, idx) : key;
 }
 
 export function companionItemId(spaceId: string, appId: string): string {

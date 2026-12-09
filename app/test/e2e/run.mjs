@@ -1012,6 +1012,60 @@ async function browserChecks(site) {
       }
     });
 
+    await attempt('Privacy Lock conceals incognito companion popups, permissions, and dialogs of locked spaces', async () => {
+      await app.command({ type: 'set-space-privacy-exempt', id: 'sp-bravo', exempt: true });
+      await app.command({ type: 'select-space', id: 'sp-alpha' });
+      await app.command({ type: 'companion-open', id: 'cg-scratch' });
+      const scratch = await app.item((i) => i.kind === 'companion' && i.partition === 'persist:space-sp-alpha.cg.cg-scratch' && i.state === 'awake', 8000, 'Alpha incognito companion');
+      await waitFor(async () => (await app.page(scratch.id, 'document.readyState')) === 'complete', 5000, 'Alpha incognito companion to load');
+      await app.page(scratch.id, 'window.__scratchSurvives = "intact"');
+      await app.ctl('evalItem', { id: scratch.id, js: `window.__cPop = window.open(${JSON.stringify(`${site.url}/popup`)}, 'cpop', 'width=380,height=280'); true`, gesture: true });
+      await waitFor(async () => (await app.ctl('visibleWindows')).length >= 2, 8000, 'incognito companion popup window to appear');
+      check('incognito companion sized popup is visible before Privacy Lock', (await app.ctl('visibleWindows')).length === 2);
+
+      await app.ctl('answer', { permission: null });
+      try {
+        await app.command({ type: 'privacy-lock', keepCurrent: false });
+        await waitFor(async () => Boolean((await app.state()).shell.privacyLock?.active), 5000, 'Privacy Lock to engage (incognito companion)');
+        check('Privacy Lock switches off locked Alpha onto exempt Bravo', (await app.state()).activeSpace === 'sp-bravo');
+
+        const winsLocked = await app.ctl('visibleWindows');
+        check('Privacy Lock hides pre-existing popup window of a locked incognito companion', winsLocked.length === 1 && /Privacy Lock/.test(winsLocked[0].title), winsLocked);
+
+        // No-gesture window.open from locked incognito companion must be denied.
+        await app.page(scratch.id, `window.__cBlocked = window.open(${JSON.stringify(`${site.url}/popup`)}, 'cblocked', 'width=380,height=280')`);
+        await new Promise((r) => setTimeout(r, 200));
+        const winsAfter = await app.ctl('visibleWindows');
+        check('new sized popup from locked incognito companion is blocked while locked', winsAfter.length === 1, winsAfter);
+
+        // alert() / confirm() from locked incognito companion must be suppressed without raising a sheet.
+        const dlg = await app.page(scratch.id, '(() => { alert("LOCKED-COMPANION-ALERT"); const c = confirm("LOCKED-COMPANION-CONFIRM"); return { ok: true, c }; })()');
+        check('alert() and confirm() from locked incognito companion are suppressed without sheets', dlg?.ok === true && dlg?.c === false, dlg);
+
+        // Permission request from locked incognito companion must be denied without raising a sheet.
+        const perm = await app.page(scratch.id, 'Notification.requestPermission()');
+        check('permission request from locked incognito companion is denied without sheet', perm === 'denied', perm);
+
+        // Unlocking restores the incognito companion popup and page state without reload.
+        await app.ctl('answer', { confirm: true });
+        await app.command({ type: 'privacy-unlock' });
+        await waitFor(async () => (await app.state()).shell.privacyLock === null, 5000, 'Privacy Lock to unlock (incognito companion)');
+        await waitFor(async () => (await app.ctl('visibleWindows')).length === 2, 5000, 'incognito companion popup to restore');
+        check('unlocking restores hidden incognito companion popup without reload', (await app.ctl('visibleWindows')).length === 2 && (await app.page(scratch.id, 'window.__scratchSurvives')) === 'intact');
+      } finally {
+        await app.ctl('answer', { confirm: true });
+        if ((await app.state()).shell.privacyLock) {
+          await app.command({ type: 'privacy-unlock' });
+          await waitFor(async () => (await app.state()).shell.privacyLock === null, 5000, 'incognito companion cleanup unlock').catch(() => {});
+        }
+        await app.page(scratch.id, 'window.__cPop && window.__cPop.close()').catch(() => {});
+        await waitFor(async () => (await app.ctl('visibleWindows')).length === 1, 5000, 'incognito companion popup to close').catch(() => {});
+        await app.command({ type: 'companion-close' }).catch(() => {});
+        await app.command({ type: 'set-space-privacy-exempt', id: 'sp-bravo', exempt: false });
+        await app.command({ type: 'select-space', id: 'sp-alpha' });
+      }
+    });
+
     /* --- new tabs and popups opened by a page --- */
     await app.command({ type: 'select-space', id: 'sp-alpha' });
     await app.command({ type: 'new-tab', url: `${site.url}/opener` });
