@@ -214,6 +214,33 @@ test('Privacy Lock blocks all navigation, shortcuts, settings tampering, and ext
   // Extensions inside a locked Space cannot pop tabs while locked.
   const extTab = await h.engine.extensionOpenTab('sp-contoso', 'id-of-/ext/1p', 'https://contoso.example/popup', true);
   assert.equal(extTab, null);
+
+  // Engine-level space concealment is set for every locked Space and not for exempt Spaces.
+  assert.equal(h.engine.hiddenSpaces.has('sp-contoso'), true);
+  assert.equal(h.engine.hiddenSpaces.has('sp-fabrikam'), true);
+  assert.equal(h.engine.hiddenSpaces.has('sp-ops'), false);
+
+  // Config-mutating commands targeting locked Spaces or global layout are strictly refused.
+  const configBefore = JSON.stringify(h.config);
+  const contosoAppId = appItemId('sp-contoso', 'app-portal');
+  await h.run({ type: 'rename-app', id: contosoAppId, name: 'Hacked Name' });
+  await h.run({ type: 'set-app-url', id: contosoAppId, url: 'https://evil.example/' });
+  await h.run({ type: 'remove-app', id: contosoAppId });
+  await h.run({ type: 'promote-tab', id: contosoTabId, name: 'Leaked Tab' });
+  await h.run({ type: 'extension-toggle', id: 'ext-1p', space: 'sp-contoso', on: false });
+  await h.run({ type: 'extension-mode', id: 'ext-1p', mode: 'space_local' });
+  await h.run({ type: 'duplicate-tab', id: contosoTabId });
+  await h.run({ type: 'set-count', app: contosoAppId, on: false });
+  await h.run({ type: 'set-app-media-ignore', app: contosoAppId, ignore: true });
+  await h.run({ type: 'rename-group', id: 'grp-clients', name: 'Renamed' });
+  await h.run({ type: 'remove-group', id: 'grp-clients' });
+  await h.run({ type: 'add-separator' });
+  await h.run({ type: 'rename-companion-group', id: 'cg-contoso', name: 'Renamed Panel' });
+  assert.equal(JSON.stringify(h.config), configBefore, 'locked Space config must remain byte-identical');
+
+  // Unlocking clears engine-level space concealment.
+  await h.run({ type: 'privacy-unlock' });
+  assert.equal(h.engine.hiddenSpaces.size, 0);
 });
 
 test('Privacy Lock with zero exempt Spaces shows neutral lock screen and supports Keep Current Space', async () => {

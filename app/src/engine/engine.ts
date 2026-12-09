@@ -339,6 +339,10 @@ export interface Engine {
   closeActionPopups(): void;
   // Opens the extension's declared options/settings page as a tab in its space.
   openExtensionOptions(spaceId: string, extensionId: string): boolean;
+  // Privacy Lock concealment at the engine layer: suppresses permission prompts, native JS dialogs,
+  // print panels, and sized popup windows for hidden spaces, hiding existing popups without closing
+  // them and restoring them cleanly when unhidden.
+  setSpaceHidden(spaceId: string, hidden: boolean): void;
 
   /* ---------- a page in an agent's hands ---------- */
 

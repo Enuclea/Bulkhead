@@ -560,6 +560,10 @@ export class ElectronEngine implements Engine {
   private readonly partitions = new Map<string, PartitionRecord>();
   private readonly bySession = new WeakMap<Session, PartitionRecord>();
   private readonly views = new Map<number, ElectronView>();
+  // Spaces currently concealed by Privacy Lock: permission prompts, JS dialogs, print sheets, and
+  // sized popup windows are suppressed while hidden; existing popups are hidden and restored on unlock.
+  private readonly hiddenSpaces = new Set<string>();
+  private readonly hiddenPopups = new Set<BrowserWindow>();
   private readonly listeners = new Map<string, Set<(...args: any[]) => void>>();
   private readonly favicons = new Map<string, string | null>();
   private lastFocus: number | null = null;
@@ -614,6 +618,11 @@ export class ElectronEngine implements Engine {
     // doesn't get one. What this covers and what it doesn't is in the preload (preload/tab.ts).
     ipcMain.on('bulkhead:may-print', (e) => {
       const v = this.views.get(e.sender.id);
+      const senderSpace = v?.partition.spaceId ?? this.bySession.get(e.sender.session)?.spaceId;
+      if (senderSpace && this.hiddenSpaces.has(senderSpace)) {
+        e.returnValue = false;
+        return;
+      }
       const ok = this.mayPrint(v);
       if (v && !ok) this.stopped(v, 'print', originOf(e.senderFrame?.url || v.wc.getURL()), 'the page asked for the print panel');
       e.returnValue = ok;
@@ -892,6 +901,8 @@ export class ElectronEngine implements Engine {
     const { session: ses, spaceId } = rec;
     const perms = this.opts.permissions;
     ses.setPermissionRequestHandler((wc, permission, callback, details) => {
+      // A space concealed by Privacy Lock may never raise native permission sheets or gain new grants.
+      if (this.hiddenSpaces.has(spaceId)) return callback(false);
       const origin = originOf(details.requestingUrl || wc?.getURL());
       // A page in an agent's hands is given nothing, whatever its site was allowed before: not
       // the camera or the clipboard, and not the ones that are otherwise free (full screen could
@@ -919,6 +930,7 @@ export class ElectronEngine implements Engine {
       perms.request(spaceId, origin, permission).then(decide, () => decide(false));
     });
     ses.setPermissionCheckHandler((wc, permission, requestingOrigin) => {
+      if (this.hiddenSpaces.has(spaceId)) return false;
       if (wc && this.views.get(wc.id)?.guard) return false;
       if (requestingOrigin.startsWith('chrome-extension://')) return rec.extensions.allowsPermission(requestingOrigin, permission);
       if (ALWAYS.has(permission)) return true;
@@ -1519,6 +1531,8 @@ export class ElectronEngine implements Engine {
   // fills in a sign-in popup like anywhere else.
   private wireOpens(rec: PartitionRecord, wc: WebContents, owner: ElectronView): void {
     wc.setWindowOpenHandler((details) => {
+      // A space concealed by Privacy Lock must never open new popups or tabs onto the screen.
+      if (this.hiddenSpaces.has(rec.spaceId)) return { action: 'deny' };
       const sameExtensionOrigin = (() => {
         const cur = extensionOrigin(wc.getURL());
         const next = extensionOrigin(details.url);
@@ -1574,7 +1588,11 @@ export class ElectronEngine implements Engine {
             cwc.on('did-navigate', () => syncTitle(cwc.getTitle()));
             cwc.on('did-navigate-in-page', () => syncTitle(cwc.getTitle()));
             owner.windows.add(child);
-            child.once('closed', () => owner.windows.delete(child));
+            child.once('closed', () => {
+              owner.windows.delete(child);
+              this.hiddenPopups.delete(child);
+            });
+            this.suppressHiddenDialogs(cwc, rec.spaceId);
             rec.extensions.registerTab(cwc);
             rec.extensions.noteOpened(wc, cwc, details.url);
             this.introduce(rec, cwc);
@@ -1813,6 +1831,7 @@ export class ElectronEngine implements Engine {
   // Whether a page's own print() may bring up the print panel: only where you are at the page.
   // (A page the engine doesn't know is a window of its own in front of you.)
   private mayPrint(v: ElectronView | undefined): boolean {
+    if (v && this.hiddenSpaces.has(v.partition.spaceId)) return false;
     return !v || this.yours(v);
   }
 
@@ -1892,6 +1911,14 @@ export class ElectronEngine implements Engine {
     }
     wc.removeAllListeners('-run-dialog');
     wc.on('-run-dialog', (info: DialogInfo, answer: DialogAnswer) => {
+      // A space concealed by Privacy Lock must never raise modal alert()/confirm() sheets over the window.
+      if (this.hiddenSpaces.has(v.partition.spaceId)) {
+        const kind = String(info?.dialogType ?? 'alert');
+        try {
+          answer(kind === 'alert', '');
+        } catch {}
+        return;
+      }
       if (this.yours(v)) {
         for (const l of builtin) l.call(v.wc, info, answer);
         return;
@@ -2333,6 +2360,51 @@ export class ElectronEngine implements Engine {
 
   openExtensionOptions(spaceId: string, extensionId: string): boolean {
     return this.partitions.get(spaceId)?.extensions.openOptionsPage(extensionId) ?? false;
+  }
+
+  // Suppresses alert()/confirm() on secondary popup BrowserWindows while their Space is hidden.
+  private suppressHiddenDialogs(wc: WebContents, spaceId: string): void {
+    const raw = wc as unknown as { listeners(name: string): DialogListener[]; removeAllListeners(name: string): void; on(name: string, listener: (...args: any[]) => void): void };
+    const builtin = raw.listeners('-run-dialog');
+    if (builtin.length === 0) return;
+    raw.removeAllListeners('-run-dialog');
+    raw.on('-run-dialog', (info: DialogInfo, answer: DialogAnswer) => {
+      if (this.hiddenSpaces.has(spaceId)) {
+        const kind = String(info?.dialogType ?? 'alert');
+        try {
+          answer(kind === 'alert', '');
+        } catch {}
+        return;
+      }
+      for (const l of builtin) l.call(wc, info, answer);
+    });
+  }
+
+  setSpaceHidden(spaceId: string, hidden: boolean): void {
+    if (hidden) {
+      this.hiddenSpaces.add(spaceId);
+      for (const v of this.views.values()) {
+        if (v.partition.spaceId !== spaceId) continue;
+        this.dropDialog(v, true);
+        for (const child of v.windows) {
+          if (!child.isDestroyed() && child.isVisible()) {
+            child.hide();
+            this.hiddenPopups.add(child);
+          }
+        }
+      }
+      return;
+    }
+    this.hiddenSpaces.delete(spaceId);
+    for (const v of this.views.values()) {
+      if (v.partition.spaceId !== spaceId) continue;
+      for (const child of v.windows) {
+        if (this.hiddenPopups.delete(child) && !child.isDestroyed()) {
+          if (this.opts.takesKeyboard?.() ?? true) child.show();
+          else child.showInactive();
+        }
+      }
+    }
   }
 
   closeActionPopups(): void {

@@ -697,6 +697,12 @@ export class Browser {
       if (next) this.ensureOpen(next);
     }
 
+    // Conceal every locked space at the engine layer FIRST (hides existing sized popups, blocks
+    // new popups, permission sheets, alert()/confirm() dialogs, and print panels).
+    for (const s of this.config.spaces) {
+      if (!this.isSpaceAllowed(s.id)) this.engine.setSpaceHidden(s.id, true);
+    }
+
     // Immediately detach any visible WebContentsView from locked spaces so nothing flashes.
     for (const item of this.items.values()) {
       if (!this.isSpaceAllowed(item.spaceId) && item.view && !item.view.isDestroyed()) {
@@ -749,6 +755,7 @@ export class Browser {
     if (!ok || this.privacyLock !== lock) return;
 
     this.privacyLock = null;
+    for (const s of this.config.spaces) this.engine.setSpaceHidden(s.id, false);
     // Restore the space that was active before lock if we had switched away from it.
     if (lock.previousSpaceId && this.spaces.has(lock.previousSpaceId)) {
       const wasHidden = !lock.keptSpaceId && !spaceById(this.config, lock.previousSpaceId)?.privacy_lock_exempt;
@@ -1969,9 +1976,9 @@ export class Browser {
     if (space) {
       const dir = this.spaceFolder(space);
       try {
-        // A page in an agent's hands never puts a Save dialog on your screen: its downloads go
-        // to its space's folder, like any other.
-        if (this.resolved.askWhereToSave && !from?.grant) download.askIn(dir);
+        // A page in an agent's hands or a space concealed by Privacy Lock never puts a Save dialog
+        // on your screen: its downloads go to its space's folder without prompting.
+        if (this.resolved.askWhereToSave && !from?.grant && this.isSpaceAllowed(spaceId)) download.askIn(dir);
         else {
           fs.mkdirSync(dir, { recursive: true });
           const busy = new Set(this.downloads.filter((d) => d.state === 'progressing').map((d) => d.file));
@@ -3990,7 +3997,7 @@ export class Browser {
       }
       case 'send-app-to-companion': {
         const ref = this.appRef(cmd.id);
-        if (!ref) return;
+        if (!ref || !this.isSpaceAllowed(ref.spaceId)) return;
         const space = spaceById(this.config, ref.spaceId);
         const resolved = space ? this.appsOf(space).find((a) => a.def.id === ref.appId) : null;
         if (!space || !resolved) return;
@@ -4022,7 +4029,7 @@ export class Browser {
       }
       case 'add-app-to-companion': {
         const ref = this.appRef(cmd.app);
-        if (!ref) return;
+        if (!ref || !this.isSpaceAllowed(ref.spaceId)) return;
         const space = spaceById(this.config, ref.spaceId);
         const resolved = space ? this.appsOf(space).find((a) => a.def.id === ref.appId) : null;
         if (!space || !resolved) return;
@@ -4107,18 +4114,20 @@ export class Browser {
       case 'rename-companion-group': {
         const name = plainText(cmd.name, 40);
         if (!name) return;
-        if (!this.companionGroups().some((g) => g.group.id === cmd.id)) return;
+        const found = this.companionGroups().find((g) => g.group.id === cmd.id);
+        if (!found || !this.isSpaceAllowed(found.space.id)) return;
         this.edit((c) => layoutOps.renameCompanionGroup(c, cmd.id, name));
         return;
       }
       case 'set-companion-links': {
-        if (!this.companionGroups().some((g) => g.group.id === cmd.id)) return;
+        const found = this.companionGroups().find((g) => g.group.id === cmd.id);
+        if (!found || !this.isSpaceAllowed(found.space.id)) return;
         this.edit((c) => layoutOps.setCompanionLinks(c, cmd.id, cmd.left ? 'left' : undefined));
         return;
       }
       case 'remove-companion-group': {
         const found = this.companionGroups().find((g) => g.group.id === cmd.id);
-        if (!found) return;
+        if (!found || !this.isSpaceAllowed(found.space.id)) return;
         await this.closeCompanionGroupItems(cmd.id);
         if (this.panel.open === cmd.id) this.panel.open = null;
         delete this.panel.apps[cmd.id];
@@ -4128,7 +4137,7 @@ export class Browser {
       }
       case 'remove-companion-app': {
         const found = this.companionGroups().find((g) => g.group.id === cmd.group);
-        if (!found) return;
+        if (!found || !this.isSpaceAllowed(found.space.id)) return;
         const appDef = found.group.apps.find((a) => a.id === cmd.app || companionItemId(found.space.id, a.id) === cmd.app);
         if (!appDef) return;
         if (found.group.apps.length <= 1) {
@@ -4167,14 +4176,14 @@ export class Browser {
         const found = this.companionGroups().find((g) => g.group.id === cmd.group);
         const appDef = found?.group.apps.find((a) => a.id === cmd.app);
         const name = plainText(cmd.name, 40);
-        if (!found || !appDef || !name) return;
+        if (!found || !appDef || !name || !this.isSpaceAllowed(found.space.id)) return;
         this.edit((c) => layoutOps.updateCompanionApp(c, found.group.id, appDef.id, { name }));
         return;
       }
       case 'set-companion-app-url': {
         const found = this.companionGroups().find((g) => g.group.id === cmd.group);
         const appDef = found?.group.apps.find((a) => a.id === cmd.app);
-        if (!found || !appDef) return;
+        if (!found || !appDef || !this.isSpaceAllowed(found.space.id)) return;
         const checked = validateAppUrl(cmd.url);
         if ('error' in checked) {
           this.tell(checked.error);
@@ -4195,14 +4204,14 @@ export class Browser {
       case 'set-companion-app-mode': {
         const found = this.companionGroups().find((g) => g.group.id === cmd.group);
         const appDef = found?.group.apps.find((a) => a.id === cmd.app);
-        if (!found || !appDef) return;
+        if (!found || !appDef || !this.isSpaceAllowed(found.space.id)) return;
         this.edit((c) => layoutOps.updateCompanionApp(c, found.group.id, appDef.id, { mode: cmd.mode }));
         return;
       }
       case 'set-companion-app-icon': {
         const found = this.companionGroups().find((g) => g.group.id === cmd.group);
         const appDef = found?.group.apps.find((a) => a.id === cmd.app);
-        if (!found || !appDef) return;
+        if (!found || !appDef || !this.isSpaceAllowed(found.space.id)) return;
         if (cmd.icon !== undefined && hasImageIconPrefix(cmd.icon) && !isImageIconRef(cmd.icon)) return;
         this.edit((c) => layoutOps.updateCompanionApp(c, found.group.id, appDef.id, { icon: cleanIcon(cmd.icon) }));
         return;
@@ -4306,7 +4315,7 @@ export class Browser {
       }
       case 'close-item': {
         const item = cmd.id ? this.items.get(cmd.id) : active;
-        if (item) await this.removeItem(item, 'you closed it');
+        if (item && (ownerOfSpace(item.spaceId) || this.isSpaceAllowed(item.spaceId))) await this.removeItem(item, 'you closed it');
         return;
       }
       case 'navigate': {
@@ -4573,8 +4582,8 @@ export class Browser {
         const ref = this.appRef(cmd.app);
         const space = ref && spaceById(this.config, ref.spaceId);
         const app = space && this.appsOf(space).find((a) => a.def.id === ref.appId);
-        if (!ref || !space || !app) return;
-        if (app.template && !cmd.template) return;
+        if (!ref || !space || !app || !this.isSpaceAllowed(ref.spaceId)) return;
+        if (app.template && (!cmd.template || this.privacyLock)) return;
         const patch = { media_ignore: cmd.ignore ? true : undefined };
         const affectedSpaces = app.template ? layoutOps.templateSpaces(this.config, app.template.id) : [ref.spaceId];
         if (app.template) {
@@ -4594,7 +4603,7 @@ export class Browser {
       case 'set-companion-app-media-ignore': {
         const found = this.companionGroups().find((g) => g.group.id === cmd.group);
         const appDef = found?.group.apps.find((a) => a.id === cmd.app);
-        if (!found || !appDef) return;
+        if (!found || !appDef || !this.isSpaceAllowed(found.space.id)) return;
         this.edit((c) => layoutOps.updateCompanionApp(c, found.group.id, appDef.id, { media_ignore: cmd.ignore ? true : undefined }));
         if (cmd.ignore) {
           const itemId = companionItemId(found.space.id, appDef.id);
@@ -4659,28 +4668,33 @@ export class Browser {
         return;
       }
       case 'rename-group': {
+        if (this.privacyLock) return;
         const name = cmd.name.trim().slice(0, 40);
         if (name) this.edit((c) => layoutOps.updateGroup(c, cmd.id, { name }));
         return;
       }
       case 'toggle-group': {
+        if (this.privacyLock) return;
         const g = this.config.rail.find((e) => isGroupEntry(e) && e.group.id === cmd.id);
         if (g && isGroupEntry(g)) this.edit((c) => layoutOps.updateGroup(c, cmd.id, { collapsed: !g.group.collapsed }));
         return;
       }
       case 'remove-group':
+        if (this.privacyLock) return;
         this.edit((c) => layoutOps.removeGroup(c, cmd.id));
         return;
       case 'add-separator':
+        if (this.privacyLock) return;
         this.edit((c) => layoutOps.addSeparator(c, `sep-${this.newId()}`));
         return;
       case 'remove-separator':
+        if (this.privacyLock) return;
         this.edit((c) => layoutOps.removeSeparator(c, cmd.id));
         return;
       case 'move-tab': {
         const item = this.items.get(cmd.id);
         const rt = item && this.spaces.get(item.spaceId);
-        if (!rt || item.kind !== 'tab') return;
+        if (!rt || item.kind !== 'tab' || !this.isSpaceAllowed(item.spaceId)) return;
         rt.tabs = layoutOps.moveInList(rt.tabs, cmd.id, cmd.before ?? null);
         return this.changed();
       }
@@ -4700,7 +4714,8 @@ export class Browser {
         const ref = this.appRef(cmd.app);
         const space = ref && spaceById(this.config, ref.spaceId);
         const app = space && this.appsOf(space).find((a) => a.def.id === ref.appId);
-        if (!ref || !space || !app) return;
+        if (!ref || !space || !app || !this.isSpaceAllowed(ref.spaceId)) return;
+        if (app.template && this.privacyLock) return;
         const patch = { count: cmd.on ? true : undefined };
         if (app.template) {
           if (!cmd.template) return;
@@ -4727,7 +4742,8 @@ export class Browser {
         const ref = this.appRef(cmd.app);
         const space = ref && spaceById(this.config, ref.spaceId);
         const app = space && this.appsOf(space).find((a) => a.def.id === ref.appId);
-        if (!ref || !space || !app) return;
+        if (!ref || !space || !app || !this.isSpaceAllowed(ref.spaceId)) return;
+        if (app.template && this.privacyLock) return;
         const patch = { count_from: cmd.from === 'auto' ? undefined : cmd.from };
         if (app.template) {
           if (!cmd.template) return;
@@ -4754,20 +4770,20 @@ export class Browser {
       case 'pick-icon': {
         let compRef: { groupId: string; appId: string } | null = null;
         if (cmd.kind === 'space') {
-          if (!spaceById(this.config, cmd.id)) return;
+          if (!spaceById(this.config, cmd.id) || !this.isSpaceAllowed(cmd.id)) return;
         } else if (cmd.kind === 'companion-app') {
           const idx = cmd.id.indexOf('|');
           const gid = idx > 0 ? cmd.id.slice(0, idx) : '';
           const aid = idx > 0 ? cmd.id.slice(idx + 1) : '';
           const found = this.companionGroups().find((g) => g.group.id === gid);
-          if (!found || !found.group.apps.some((a) => a.id === aid)) return;
+          if (!found || !this.isSpaceAllowed(found.space.id) || !found.group.apps.some((a) => a.id === aid)) return;
           compRef = { groupId: gid, appId: aid };
         } else {
           const ref = this.appRef(cmd.id);
           const space = ref && spaceById(this.config, ref.spaceId);
           const app = space && this.appsOf(space).find((a) => a.def.id === ref.appId);
-          if (!ref || !space || !app) return;
-          if (app.template && !cmd.template) return;
+          if (!ref || !space || !app || !this.isSpaceAllowed(ref.spaceId)) return;
+          if (app.template && (!cmd.template || this.privacyLock)) return;
         }
         const picked = await this.deps.ui.pickIcon?.();
         if (!picked) return;
@@ -4787,31 +4803,34 @@ export class Browser {
       }
       case 'set-policy': {
         const item = this.items.get(cmd.id);
-        if (!item) return;
+        if (!item || !this.isSpaceAllowed(item.spaceId)) return;
         item.override = cmd.policy ?? null;
         this.refreshPolicy(item);
         return this.changed();
       }
       case 'keep-awake': {
         const item = this.items.get(cmd.id);
-        if (!item) return;
+        if (!item || !this.isSpaceAllowed(item.spaceId)) return;
         item.keepAwake = cmd.on ?? !item.keepAwake;
         return this.changed();
       }
       case 'sleep-item': {
         const item = this.items.get(cmd.id);
         // A page in an agent's hands can't be put to sleep under it. Return it first.
-        if (item && !item.visible && !item.grant) await this.runOp(item, () => this.doSleep(item, 'you put it to sleep', true));
+        if (item && this.isSpaceAllowed(item.spaceId) && !item.visible && !item.grant) await this.runOp(item, () => this.doSleep(item, 'you put it to sleep', true));
         return;
       }
       case 'duplicate-tab': {
         const item = this.items.get(cmd.id);
         // The copy is a tab of yours, in the same space. An agent's own tab has no space of yours.
-        if (item?.url && spaceById(this.config, item.spaceId)) this.createTab(item.spaceId, { url: item.url, after: item });
+        if (item?.url && spaceById(this.config, item.spaceId) && this.isSpaceAllowed(item.spaceId)) this.createTab(item.spaceId, { url: item.url, after: item });
         return;
       }
-      case 'promote-tab':
+      case 'promote-tab': {
+        const item = this.items.get(cmd.id);
+        if (!item || !this.isSpaceAllowed(item.spaceId)) return;
         return this.promote(cmd.id, cmd.name);
+      }
       case 'remove-app':
       case 'rename-app':
       case 'set-app-mode':
@@ -4823,8 +4842,6 @@ export class Browser {
       case 'set-app-group':
         return this.editApp(cmd);
       case 'template-place':
-        if (!this.isSpaceAllowed(cmd.space)) return;
-        return this.editTemplate(cmd);
       case 'template-rename':
       case 'template-add-tab':
       case 'template-add-app':
@@ -4832,8 +4849,10 @@ export class Browser {
       case 'template-remove':
       case 'template-from-group':
       case 'template-rollback':
+        if (this.privacyLock) return;
         return this.editTemplate(cmd);
       case 'extension-add': {
+        if (this.privacyLock) return;
         const source = layoutOps.parseExtensionSource(cmd.source);
         if (!source) {
           this.notice = "That isn't a Chrome Web Store link, an extension ID or a folder.";
@@ -4850,6 +4869,7 @@ export class Browser {
         return;
       }
       case 'extension-remove': {
+        if (this.privacyLock) return;
         const ext = this.config.extensions?.find((x) => x.id === cmd.id);
         if (!ext) return;
         const ok = await this.deps.ui.confirm({ message: `Remove ${ext.name}?`, detail: 'It is unloaded from every space. What it stored in each space stays until that space is removed.', confirm: 'Remove', danger: true });
@@ -4859,18 +4879,19 @@ export class Browser {
       case 'extension-toggle': {
         const spaceId = cmd.space ?? this.activeSpace;
         const ext = this.config.extensions?.find((x) => x.id === cmd.id);
-        if (!spaceId || !ext || !spaceById(this.config, spaceId)) return;
+        if (!spaceId || !this.isSpaceAllowed(spaceId) || !ext || !spaceById(this.config, spaceId)) return;
         const isOn = extensionsFor(this.config, spaceId).some((x) => x.id === cmd.id);
         this.edit((c) => layoutOps.setExtensionInSpace(c, cmd.id, spaceId, cmd.on ?? !isOn));
         return;
       }
       case 'extension-mode':
+        if (this.privacyLock) return;
         this.edit((c) => layoutOps.setExtensionMode(c, cmd.id, cmd.mode));
         return;
       case 'add-app-group': {
         const name = cmd.name.trim().slice(0, 40);
         const spaceId = this.activeSpace;
-        if (name && spaceId) this.edit((c) => layoutOps.addAppGroup(c, spaceId, { id: `ag-${this.newId()}`, name }));
+        if (name && spaceId && this.isSpaceAllowed(spaceId)) this.edit((c) => layoutOps.addAppGroup(c, spaceId, { id: `ag-${this.newId()}`, name }));
         return;
       }
       case 'rename-app-group':
@@ -4878,7 +4899,7 @@ export class Browser {
       case 'set-app-group-lifecycle': {
         // A local group belongs to one space: find it there.
         const space = this.config.spaces.find((s) => s.app_groups?.some((g) => g.id === cmd.id));
-        if (!space) return;
+        if (!space || !this.isSpaceAllowed(space.id)) return;
         if (cmd.type === 'remove-app-group') this.edit((c) => layoutOps.removeAppGroup(c, space.id, cmd.id));
         else if (cmd.type === 'set-app-group-lifecycle') this.edit((c) => layoutOps.updateAppGroup(c, space.id, cmd.id, { lifecycle: cmd.policy }));
         else if (cmd.name.trim()) this.edit((c) => layoutOps.updateAppGroup(c, space.id, cmd.id, { name: cmd.name.trim().slice(0, 40) }));
@@ -4900,7 +4921,7 @@ export class Browser {
       case 'certificate-forget': {
         const spaceId = cmd.space ?? this.activeSpace;
         const server = cmd.server ?? (active && !active.side ? serverOf(active.url) : null);
-        if (spaceId && server) await this.stopTrusting(spaceId, server);
+        if (spaceId && server && this.isSpaceAllowed(spaceId)) await this.stopTrusting(spaceId, server);
         return;
       }
       case 'sign-in-answer':
@@ -4941,6 +4962,10 @@ export class Browser {
         this.deps.config.replaceBrokenFile();
         return this.changed();
       case 'warp': {
+        if (this.privacyLock) {
+          const check = this.warpTarget({ what: cmd.what, id: cmd.id, space: cmd.space ?? null });
+          if (!check || !this.isSpaceAllowed(check.space.id)) return;
+        }
         const no = await this.lend(cmd);
         if (no) {
           // The sheet stays, so what was typed can be put right.
@@ -4962,7 +4987,8 @@ export class Browser {
           return this.changed();
         }
         const ask = { what: cmd.what, id: cmd.id, space: cmd.space ?? null };
-        if (!this.warpTarget(ask)) return;
+        const target = this.warpTarget(ask);
+        if (!target || !this.isSpaceAllowed(target.space.id)) return;
         // The agent named; else the one lent to last, if it could take this; else the first
         // that could.
         const could = (agent: string | null | undefined): agent is string => Boolean(agent && this.agents.has(agent) && !this.warpDefaults(agent, ask.what, ask.id, ask.space ?? undefined).refused);
@@ -4978,13 +5004,19 @@ export class Browser {
         this.warpAsk = null;
         this.focusActive();
         return this.changed();
-      case 'return':
+      case 'return': {
+        const item = this.items.get(cmd.id);
+        if (item && !ownerOfSpace(item.spaceId) && !this.isSpaceAllowed(item.spaceId)) return;
         // An app that is lent but was never opened has an item too, so one path serves both.
         this.returnItem(cmd.id);
         return;
-      case 'return-grant':
+      }
+      case 'return-grant': {
+        const g = this.grants.get(cmd.id);
+        if (g && g.what.kind !== 'own' && !this.isSpaceAllowed(g.space)) return;
         this.returnGrant(cmd.id);
         return;
+      }
       case 'return-all':
         this.returnAll({ agent: cmd.agent, space: cmd.space });
         return;
@@ -5027,6 +5059,8 @@ export class Browser {
         return;
       }
       case 'remove-app-site': {
+        const ref = this.appRef(cmd.id);
+        if (!ref || !this.isSpaceAllowed(ref.spaceId) || (cmd.scope === 'template' && this.privacyLock)) return;
         const refused = this.removeAppSite(cmd);
         if (refused) {
           this.notice = refused;
@@ -5381,10 +5415,10 @@ export class Browser {
     const ref = this.appRef(cmd.id);
     const space = ref && spaceById(this.config, ref.spaceId);
     const app = space && this.appsOf(space).find((a) => a.def.id === ref.appId);
-    if (!ref || !space || !app) return;
+    if (!ref || !space || !app || !this.isSpaceAllowed(ref.spaceId)) return;
     // A template placement is read-only in a space. Changing it means changing the template, and
-    // the command has to say so.
-    if (app.template) return cmd.type !== 'set-app-group' && cmd.template ? this.editTemplateApp(cmd, space, app) : undefined;
+    // the command has to say so. Never edit shared templates while Privacy Lock is active.
+    if (app.template) return !this.privacyLock && cmd.type !== 'set-app-group' && cmd.template ? this.editTemplateApp(cmd, space, app) : undefined;
     const { spaceId, appId } = ref;
     switch (cmd.type) {
       case 'remove-app':
@@ -5450,7 +5484,7 @@ export class Browser {
 
   // Opens a link as a new tab in a space: the address bar's path for links from the page menu.
   openUrl(spaceId: string, url: string, options: { background?: boolean; after?: string } = {}): void {
-    if (!isAllowedUrl(url) || !this.spaces.has(spaceId)) return;
+    if (!isAllowedUrl(url) || !this.spaces.has(spaceId) || !this.isSpaceAllowed(spaceId)) return;
     this.createTab(spaceId, { url, activate: !options.background, after: options.after ? (this.items.get(options.after) ?? null) : null });
   }
 

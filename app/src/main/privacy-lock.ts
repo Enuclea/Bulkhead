@@ -103,32 +103,92 @@ export async function lockOnePassword(opts: {
 }
 
 // Deliberate unlock for Privacy Lock:
-//   - On macOS with Touch ID available: requires systemPreferences.promptTouchID (cancelling Touch
-//     ID stays locked and does NOT fall through to a click-through dialog).
-//   - When Touch ID is unavailable (clamshell / external keyboard / non-macOS / E2E): requires an
-//     explicit confirmation dialog.
+//   - On macOS: first uses systemPreferences.promptTouchID when Touch ID is available; when Touch ID
+//     is unavailable (Mac mini, clamshell mode, no enrolled finger), uses Apple's LocalAuthentication
+//     framework (LAContext LAPolicyDeviceOwnerAuthentication = 2) so macOS prompts for the OS login
+//     password — preventing a remote-support operator with mouse/keyboard control from clicking through.
+//   - Cancelling or failing OS authentication strictly stays locked (never falls through to confirm).
+//   - Falls back to an explicit confirmation dialog ONLY in E2E test runs, on non-macOS, or if macOS
+//     reports LAPolicyDeviceOwnerAuthentication itself is unavailable (e.g. account with no password).
+export type DeviceOwnerAuthOutcome = 'authenticated' | 'denied' | 'unavailable';
+
+// Evaluates macOS LAPolicyDeviceOwnerAuthentication (Touch ID or macOS login password) via JXA
+// without adding native addons or third-party dependencies.
+export function evaluateMacDeviceOwnerAuth(reason = 'unlock Bulkhead Privacy Lock'): Promise<DeviceOwnerAuthOutcome> {
+  if (process.platform !== 'darwin') return Promise.resolve('unavailable');
+  const script = `
+ObjC.import('Foundation');
+ObjC.import('LocalAuthentication');
+ObjC.import('stdlib');
+const ctx = $.LAContext.alloc.init;
+const err = Ref();
+// LAPolicyDeviceOwnerAuthentication = 2 (biometrics with macOS login password fallback).
+if (!ctx.canEvaluatePolicyError(2, err)) {
+  $.exit(2);
+}
+let done = false;
+let ok = false;
+ctx.evaluatePolicyLocalizedReasonReply(2, ${JSON.stringify(reason)}, (success, _evalErr) => {
+  ok = Boolean(success);
+  done = true;
+});
+const deadline = Date.now() + 120000;
+while (!done && Date.now() < deadline) {
+  $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.05));
+}
+$.exit(ok ? 0 : 1);
+`;
+  return new Promise((resolve) => {
+    execFile('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script], { timeout: 125_000 }, (err) => {
+      if (!err) return resolve('authenticated');
+      const code = typeof (err as NodeJS.ErrnoException & { code?: number | string }).code === 'number'
+        ? (err as unknown as { code: number }).code
+        : null;
+      if (code === 2) return resolve('unavailable');
+      resolve('denied');
+    });
+  });
+}
+
 export async function authenticatePrivacyUnlock(
   _win: () => BrowserWindow | null,
   confirmFn: UiPort['confirm'],
-  opts: { isTest?: boolean; log?: (source: string, message: string) => void } = {},
+  opts: {
+    isTest?: boolean;
+    log?: (source: string, message: string) => void;
+    deviceOwnerAuth?: (reason: string) => Promise<DeviceOwnerAuthOutcome>;
+  } = {},
 ): Promise<boolean> {
-  if (!opts.isTest && process.platform === 'darwin' && typeof systemPreferences.canPromptTouchID === 'function') {
-    let canTouchId = false;
-    try {
-      canTouchId = systemPreferences.canPromptTouchID();
-    } catch {
-      canTouchId = false;
-    }
-    if (canTouchId) {
+  if (!opts.isTest && process.platform === 'darwin') {
+    if (typeof systemPreferences.canPromptTouchID === 'function') {
+      let canTouchId = false;
       try {
-        await systemPreferences.promptTouchID('unlock Bulkhead Privacy Lock');
-        opts.log?.('privacy-lock', 'unlocked with Touch ID');
-        return true;
-      } catch (e) {
-        opts.log?.('privacy-lock', `Touch ID unlock cancelled or failed: ${(e as Error).message}`);
-        return false;
+        canTouchId = systemPreferences.canPromptTouchID();
+      } catch {
+        canTouchId = false;
+      }
+      if (canTouchId) {
+        try {
+          await systemPreferences.promptTouchID('unlock Bulkhead Privacy Lock');
+          opts.log?.('privacy-lock', 'unlocked with Touch ID');
+          return true;
+        } catch (e) {
+          opts.log?.('privacy-lock', `Touch ID unlock cancelled or failed: ${(e as Error).message}`);
+          return false;
+        }
       }
     }
+    const auth = opts.deviceOwnerAuth ?? evaluateMacDeviceOwnerAuth;
+    const outcome = await auth('unlock Bulkhead Privacy Lock');
+    if (outcome === 'authenticated') {
+      opts.log?.('privacy-lock', 'unlocked with macOS device-owner authentication');
+      return true;
+    }
+    if (outcome === 'denied') {
+      opts.log?.('privacy-lock', 'macOS device-owner authentication cancelled or failed');
+      return false;
+    }
+    opts.log?.('privacy-lock', 'macOS device-owner authentication unavailable; falling back to confirmation dialog');
   }
   const ok = await confirmFn({
     message: 'Unlock Privacy Lock?',

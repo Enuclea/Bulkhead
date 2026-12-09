@@ -924,55 +924,92 @@ async function browserChecks(site) {
       await app.command({ type: 'close-item', id: optTab.id });
     });
 
-    /* --- issue #9: Privacy Lock concealment, click-blocking, deliberate unlock, zero-reload restore --- */
-    await attempt('Privacy Lock hides non-exempt spaces in DOM, blocks switches, and restores without reload', async () => {
+    /* --- issue #9: Privacy Lock concealment, click-blocking, permission/popup/dialog suppression, deliberate unlock, zero-reload restore --- */
+    await attempt('Privacy Lock hides non-exempt spaces, popups, permissions, and dialogs, blocks switches, and restores without reload', async () => {
       await app.command({ type: 'set-space-privacy-exempt', id: 'sp-alpha', exempt: true });
       await app.command({ type: 'select-space', id: 'sp-bravo' });
-      const bravoBefore = (await app.state()).items.find((i) => i.spaceId === 'sp-bravo' && i.state === 'awake');
-      if (bravoBefore) await app.page(bravoBefore.id, 'window.__plockSurvives = "intact"');
+      // Open a page in Bravo that also spawns a sized sign-in popup window (M365 path).
+      await app.command({ type: 'new-tab', url: `${site.url}/opener` });
+      const bravoOpener = await app.activeAt('/opener');
+      // Bravo uses `aggressive` tab lifecycle under a fast E2E clock: keep this tab awake so we
+      // can actively inject permission/popup/alert calls from it while Privacy Lock is engaged.
+      await app.command({ type: 'keep-awake', id: bravoOpener.id, on: true });
+      await app.page(bravoOpener.id, 'window.__plockSurvives = "intact"');
+      await app.ctl('evalItem', { id: bravoOpener.id, js: 'document.getElementById("pop").click()', gesture: true });
+      await waitFor(async () => (await app.ctl('visibleWindows')).length >= 2, 8000, 'Bravo sized popup window to appear');
+      check('Bravo sized popup window is visible before Privacy Lock', (await app.ctl('visibleWindows')).length === 2);
 
-      await app.command({ type: 'privacy-lock', keepCurrent: false });
-      await waitFor(async () => Boolean((await app.state()).shell.privacyLock?.active), 5000, 'Privacy Lock to engage');
-      const lockedState = await app.state();
-      check('Privacy Lock switches off non-exempt Bravo onto exempt Alpha', lockedState.activeSpace === 'sp-alpha' && lockedState.shell.privacyLock?.hiddenCount === 2, lockedState.shell.privacyLock);
+      // Clear autoAnswer.permission so any unblocked native permission sheet would hang/show!
+      await app.ctl('answer', { permission: null });
+      try {
+        await app.command({ type: 'privacy-lock', keepCurrent: false });
+        await waitFor(async () => Boolean((await app.state()).shell.privacyLock?.active), 5000, 'Privacy Lock to engage');
+        const lockedState = await app.state();
+        check('Privacy Lock switches off non-exempt Bravo onto exempt Alpha', lockedState.activeSpace === 'sp-alpha' && lockedState.shell.privacyLock?.hiddenCount === 2, lockedState.shell.privacyLock);
 
-      const domCheck = await app.seen(`(() => {
-        const hasBar = Boolean(document.querySelector('[data-k="privacy-lock-bar"]'));
-        if (!hasBar) return null;
-        const text = document.body.innerText;
-        return {
-          hasBar,
-          hasPill: Boolean(document.querySelector('[data-k="privacy-lock-pill"]')),
-          hasSummary: Boolean(document.querySelector('[data-k="rail-locked-summary"]')),
-          leaksBravo: /\\bBravo\\b/.test(text),
-          leaksCharlie: /\\bCharlie\\b/.test(text),
-          showsAlpha: /\\bAlpha\\b/.test(text),
-        };
-      })()`, 'Privacy Lock DOM');
-      check('Privacy Lock UI hides Bravo and Charlie from DOM while keeping exempt Alpha visible', domCheck.hasBar && domCheck.hasPill && domCheck.hasSummary && domCheck.showsAlpha && !domCheck.leaksBravo && !domCheck.leaksCharlie, domCheck);
+        // Verify Bravo's sized popup window is immediately hidden (only main window remains visible).
+        const winsWhileLocked = await app.ctl('visibleWindows');
+        check('Privacy Lock hides existing sized popup windows of locked spaces', winsWhileLocked.length === 1 && /Privacy Lock/.test(winsWhileLocked[0].title), winsWhileLocked);
 
-      // Selecting locked Bravo is blocked.
-      await app.command({ type: 'select-space', id: 'sp-bravo' });
-      check('switching to a locked space is blocked while Privacy Lock is active', (await app.state()).activeSpace === 'sp-alpha');
+        const domCheck = await app.seen(`(() => {
+          const hasBar = Boolean(document.querySelector('[data-k="privacy-lock-bar"]'));
+          if (!hasBar) return null;
+          const text = document.body.innerText;
+          return {
+            hasBar,
+            hasPill: Boolean(document.querySelector('[data-k="privacy-lock-pill"]')),
+            hasSummary: Boolean(document.querySelector('[data-k="rail-locked-summary"]')),
+            leaksBravo: /\\bBravo\\b/.test(text),
+            leaksCharlie: /\\bCharlie\\b/.test(text),
+            showsAlpha: /\\bAlpha\\b/.test(text),
+          };
+        })()`, 'Privacy Lock DOM');
+        check('Privacy Lock UI hides Bravo and Charlie from DOM while keeping exempt Alpha visible', domCheck.hasBar && domCheck.hasPill && domCheck.hasSummary && domCheck.showsAlpha && !domCheck.leaksBravo && !domCheck.leaksCharlie, domCheck);
 
-      // Cancelling unlock keeps Privacy Lock engaged.
-      await app.ctl('answer', { confirm: false });
-      await app.command({ type: 'privacy-unlock' });
-      check('cancelling unlock keeps Privacy Lock active', Boolean((await app.state()).shell.privacyLock?.active));
+        // #1 Regression: Notification.requestPermission() from locked Bravo is silently denied (no native sheet!).
+        const permResult = await app.page(bravoOpener.id, 'Notification.requestPermission()');
+        check('permission prompt from locked space is suppressed and denied without raising a sheet', permResult === 'denied', permResult);
 
-      // Confirming unlock restores Bravo and its live page state without reloading.
-      await app.ctl('answer', { confirm: true });
-      await app.command({ type: 'privacy-unlock' });
-      await waitFor(async () => (await app.state()).shell.privacyLock === null, 5000, 'Privacy Lock to unlock');
-      check('unlocking restores the previous active space (Bravo)', (await app.state()).activeSpace === 'sp-bravo');
-      if (bravoBefore) {
-        const marker = await app.page(bravoBefore.id, 'window.__plockSurvives');
+        // #2 Regression: window.open() for a new sized popup from locked Bravo is denied while locked.
+        await app.page(bravoOpener.id, `window.__blockedPop = window.open(${JSON.stringify(`${site.url}/popup`)}, 'blocked', 'width=420,height=320')`);
+        await new Promise((r) => setTimeout(r, 200));
+        const winsAfterOpen = await app.ctl('visibleWindows');
+        check('new sized popup window from locked space is blocked while Privacy Lock is active', winsAfterOpen.length === 1, winsAfterOpen);
+
+        // #6 Regression: alert() / confirm() from locked Bravo is suppressed immediately without hanging or showing a sheet.
+        const dialogResult = await app.page(bravoOpener.id, '(() => { alert("secret bravo alert"); const c = confirm("secret bravo confirm"); return { ok: true, c }; })()');
+        check('alert() and confirm() from locked space are suppressed without showing native dialogs', dialogResult?.ok === true && dialogResult?.c === false, dialogResult);
+
+        // Selecting locked Bravo is blocked.
+        await app.command({ type: 'select-space', id: 'sp-bravo' });
+        check('switching to a locked space is blocked while Privacy Lock is active', (await app.state()).activeSpace === 'sp-alpha');
+
+        // Cancelling unlock keeps Privacy Lock engaged.
+        await app.ctl('answer', { confirm: false });
+        await app.command({ type: 'privacy-unlock' });
+        check('cancelling unlock keeps Privacy Lock active', Boolean((await app.state()).shell.privacyLock?.active));
+
+        // Confirming unlock restores Bravo, its live page state, AND its hidden popup window without reloading.
+        await app.ctl('answer', { confirm: true });
+        await app.command({ type: 'privacy-unlock' });
+        await waitFor(async () => (await app.state()).shell.privacyLock === null, 5000, 'Privacy Lock to unlock');
+        check('unlocking restores the previous active space (Bravo)', (await app.state()).activeSpace === 'sp-bravo');
+        const marker = await app.page(bravoOpener.id, 'window.__plockSurvives');
         check('unlocking restores hidden tabs without reloading (JS state intact)', marker === 'intact', marker);
+        await waitFor(async () => (await app.ctl('visibleWindows')).length === 2, 5000, 'Bravo popup window to restore');
+        check('unlocking restores hidden popup windows of previously locked spaces', (await app.ctl('visibleWindows')).length === 2);
+      } finally {
+        await app.ctl('answer', { confirm: true });
+        if ((await app.state()).shell.privacyLock) {
+          await app.command({ type: 'privacy-unlock' });
+          await waitFor(async () => (await app.state()).shell.privacyLock === null, 5000, 'Privacy Lock cleanup unlock').catch(() => {});
+        }
+        await app.page(bravoOpener.id, 'window.__popup && window.__popup.close()').catch(() => {});
+        await waitFor(async () => (await app.ctl('visibleWindows')).length === 1, 5000, 'Bravo popup to close').catch(() => {});
+        await app.command({ type: 'close-item', id: bravoOpener.id });
+        await app.command({ type: 'set-space-privacy-exempt', id: 'sp-alpha', exempt: false });
+        await app.command({ type: 'select-space', id: 'sp-alpha' });
       }
-
-      // Restore initial state for subsequent E2E tests.
-      await app.command({ type: 'set-space-privacy-exempt', id: 'sp-alpha', exempt: false });
-      await app.command({ type: 'select-space', id: 'sp-alpha' });
     });
 
     /* --- new tabs and popups opened by a page --- */

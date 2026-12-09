@@ -51,14 +51,22 @@ const NEVER_REMEMBERED = new Set(['openExternal', 'display-capture']);
 
 // Site permissions belong to a space, like everything else a site stores: allowing Contoso's
 // portal to use the camera says nothing about any other space.
-export function permissionPort(win: Win, state: { data: SavedState; touch(): void }, spaceName: (id: string) => string): PermissionPort {
+export function permissionPort(
+  win: Win,
+  state: { data: SavedState; touch(): void },
+  spaceName: (id: string) => string,
+  isSpaceAllowed: (id: string) => boolean = () => true,
+): PermissionPort {
   const pending = new Map<string, Promise<boolean>>();
   return {
     check(spaceId, origin, permission) {
+      if (!isSpaceAllowed(spaceId)) return false;
       const d = state.data.permissions[spaceId]?.[origin]?.[permission];
       return d === undefined ? null : d === 'allow';
     },
     request(spaceId, origin, permission) {
+      // Never show a native permission prompt (or persist an answer) for a space concealed by Privacy Lock.
+      if (!isSpaceAllowed(spaceId)) return Promise.resolve(false);
       if (autoAnswer.permission !== null) return Promise.resolve(autoAnswer.permission);
       const key = `${spaceId} ${origin} ${permission}`;
       const running = pending.get(key);

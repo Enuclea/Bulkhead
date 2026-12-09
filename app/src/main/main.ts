@@ -191,7 +191,12 @@ async function start(): Promise<void> {
     preloads: { tab: path.join(__dirname, 'preload-tab.cjs'), extension: path.join(__dirname, 'preload-extension.cjs') },
     hostDirs,
     log,
-    permissions: permissionPort(liveWindow, state, (id) => browser?.spaceName(id) ?? id),
+    permissions: permissionPort(
+      liveWindow,
+      state,
+      (id) => browser?.spaceName(id) ?? id,
+      (id) => browser?.isSpaceAllowed(id) ?? true,
+    ),
     confirmLeave: () => confirmLeave(liveWindow),
     sessionCookies: { dir: path.join(userData, 'SessionCookies'), codec: cookieCodec() },
     ownName,

@@ -258,6 +258,7 @@ export class FakeEngine implements Engine {
   readonly extensions = new Map<string, string[]>();
   readonly popups: string[] = [];
   readonly optionsOpened: string[] = [];
+  readonly hiddenSpaces = new Set<string>();
   popupsClosed = 0;
   // Certificates the product said to accept: "space server" → fingerprint. And the views a test
   // says were let through on one.
@@ -421,6 +422,11 @@ export class FakeEngine implements Engine {
     if (!list.some((dir) => `id-of-${dir}` === extensionId)) return false;
     this.optionsOpened.push(`${spaceId}/${extensionId}`);
     return true;
+  }
+
+  setSpaceHidden(spaceId: string, hidden: boolean): void {
+    if (hidden) this.hiddenSpaces.add(spaceId);
+    else this.hiddenSpaces.delete(spaceId);
   }
 
   trustCertificate(partition: Partition, server: string, fingerprint: string): void {
