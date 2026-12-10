@@ -6,7 +6,7 @@
 
 - **Website:** https://runbulkhead.com
 - **Downloads:** [Latest Signed & Notarized Release](https://github.com/Enuclea/Bulkhead/releases/latest)
-- **Quick-Start Guide:** [Quick-Start Guide (PDF, 4 pages)](docs/Bulkhead-Quick-Start-Guide-v0.1.0.pdf)
+- **Quick-Start Guide:** [Quick-Start Guide (PDF, 4 pages)](docs/Bulkhead-Quick-Start-Guide-v0.2.0.pdf)
 - **Repository:** https://github.com/Enuclea/Bulkhead
 - **Contact:** `bulkhead@enuclea.com`
 - **License:** [BUSL-1.1](LICENSE) — **free forever for personal, non-commercial use**. Enuclea LLC also separately grants Bulkhead **free forever to accredited education and registered non-profits (501(c)(3) / NPOs)**, with in-kind software donation letters available on request via `bulkhead@enuclea.com`. Public Alpha builds are free for commercial evaluation during the Alpha window; upon `v1.0`, commercial production use requires an offline-signed annual license (*Solo*, *Small Team*, or *Site*). Converts to **Apache-2.0** after 4 years.
@@ -48,10 +48,10 @@ Verify a downloaded DMG before opening it:
 
 ```bash
 shasum -a 256 -c SHA256SUMS.txt
-gh attestation verify Bulkhead-0.1.0-arm64.dmg --repo Enuclea/Bulkhead
+gh attestation verify Bulkhead-0.2.0-arm64.dmg --repo Enuclea/Bulkhead
 ```
 
-New to Bulkhead? Grab the printable **[Quick-Start Guide (PDF, 4 pages)](docs/Bulkhead-Quick-Start-Guide-v0.1.0.pdf)** for Spaces, Companion, Agent Warp, and keyboard shortcuts.
+New to Bulkhead? Grab the printable **[Quick-Start Guide (PDF, 4 pages)](docs/Bulkhead-Quick-Start-Guide-v0.2.0.pdf)** for Spaces, Companion, Agent Warp, Privacy Lock, Import & Migrate, and keyboard shortcuts.
 
 ## Core Capabilities
 
@@ -111,7 +111,7 @@ cd app
 
 ## Documentation
 
-- [Quick-Start Guide (PDF, 4 pages)](docs/Bulkhead-Quick-Start-Guide-v0.1.0.pdf) — Print-ready 4-page walkthrough of Spaces, Companion, Agent Warp, shortcuts, config, and licensing
+- [Quick-Start Guide (PDF, 4 pages)](docs/Bulkhead-Quick-Start-Guide-v0.2.0.pdf) — Print-ready 4-page walkthrough of Spaces, Companion, Agent Warp, Privacy Lock, Import & Migrate, shortcuts, config, and licensing
 - [docs/comparison.md](docs/comparison.md) — How Bulkhead Browser compares to Chrome Profiles, Firefox Containers, Wavebox, and screen-takeover agents
 - [app/README.md](app/README.md) — Architecture, build, testing, and code layout
 - [docs/concept.md](docs/concept.md) — Product model, vocabulary, and feature design
