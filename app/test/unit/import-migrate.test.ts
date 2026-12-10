@@ -922,3 +922,143 @@ test('D6: detectLocalSources reports Safari as Protected when ~/Library/Safari o
     fs.rmSync(dirEmpty, { recursive: true, force: true });
   }
 });
+
+test('L1: Ghosted merge skips URLs already placed on non-Ghosted Spaces (loose apps and app_groups) without creating empty holds', () => {
+  const base = makeBaseConfig();
+  const day0 = Date.parse('2026-12-10T12:00:00Z');
+  const day5 = Date.parse('2026-12-15T12:00:00Z');
+
+  // 1. Source whose every candidate URL is already placed on non-Ghosted Spaces (loose app + grouped app, with www/slash variants):
+  const allPlacedProfiles = hydrateProfiles([
+    {
+      srcId: 'reimport-placed',
+      name: 'Already Placed Profile',
+      color: '#7f99ef',
+      apps: [
+        { id: 'p1', name: 'Atera Loose Dup', url: 'https://www.app.atera.com', sites: [], isTab: false },
+        { id: 'p2', name: 'Epoch Group Dup', url: 'https://epoch.enuclea.com', sites: [], isTab: false },
+        { id: 'p3', name: 'Cloudflare Loose Dup', url: 'https://dash.cloudflare.com/', sites: [], isTab: false },
+      ],
+      tabs: [],
+    },
+  ]);
+  const allPlacedGhost = buildGhostedSpace(autoGhostUnimportedProfiles(allPlacedProfiles).profiles, { nowMs: day0 });
+  const mergedEmpty = mergeSandboxIntoConfig(base, configToSandboxSections(base), allPlacedGhost, {
+    ghostMode: 'merge',
+    removeGhosted: false,
+    nowMs: day0,
+  });
+  assert.equal(mergedEmpty.spaces.some(isGhostedSpaceDef), false);
+  assert.equal(mergedEmpty.rail.some((e) => 'group' in e && e.group.id === 'grp-holding'), false);
+  assert.deepEqual(validateConfig(mergedEmpty).issues.filter((i) => i.level === 'error'), []);
+
+  // 2. Mixed re-import: one profile fully placed (must not create empty group) + one profile with placed + untouched URL:
+  const mixedProfiles = hydrateProfiles([
+    {
+      srcId: 'reimport-fully-placed',
+      name: 'Fully Placed Profile',
+      color: '#5cb572',
+      apps: [{ id: 'm1', name: 'Epoch Again', url: 'https://www.epoch.enuclea.com/', sites: [], isTab: false }],
+      tabs: [],
+    },
+    {
+      srcId: 'reimport-mixed',
+      name: 'Mixed Profile',
+      color: '#00b3cb',
+      apps: [
+        { id: 'm2', name: 'Atera Already Placed', url: 'https://app.atera.com/', sites: [], isTab: false },
+        { id: 'm3', name: 'Untouched Tool', url: 'https://untouched.example.org/', sites: [], isTab: false },
+      ],
+      tabs: [],
+    },
+  ]);
+  const mixedGhost = buildGhostedSpace(autoGhostUnimportedProfiles(mixedProfiles).profiles, { nowMs: day0 });
+  const mergedMixed = mergeSandboxIntoConfig(base, configToSandboxSections(base), mixedGhost, {
+    ghostMode: 'merge',
+    removeGhosted: false,
+    nowMs: day0,
+  });
+  const ghostAfterMixed = mergedMixed.spaces.find(isGhostedSpaceDef)!;
+  assert.ok(ghostAfterMixed);
+  assert.equal(ghostAfterMixed.app_groups?.length, 1);
+  assert.equal(ghostAfterMixed.app_groups![0]!.name, 'Mixed Profile');
+  assert.deepEqual(
+    ghostAfterMixed.app_groups![0]!.apps.map((a) => a.url),
+    ['https://untouched.example.org/'],
+  );
+  assert.equal(ghostAfterMixed.ghosted_expires_at, '2027-01-09');
+
+  // 3. Re-importing only already-placed URLs on Day 5 preserves the existing Ghosted Space and does NOT bump expiry:
+  const mergedReimport = mergeSandboxIntoConfig(
+    mergedMixed,
+    configToSandboxSections(mergedMixed),
+    buildGhostedSpace(autoGhostUnimportedProfiles(allPlacedProfiles).profiles, { nowMs: day5 }),
+    { ghostMode: 'merge', removeGhosted: false, nowMs: day5 },
+  );
+  const ghostAfterReimport = mergedReimport.spaces.find(isGhostedSpaceDef)!;
+  assert.equal(ghostAfterReimport.app_groups?.length, 1);
+  assert.equal(ghostAfterReimport.ghosted_expires_at, '2027-01-09');
+  assert.deepEqual(validateConfig(mergedReimport).issues.filter((i) => i.level === 'error'), []);
+});
+
+test('L2: pruneExpiredGhostedSpaces writes back survivingLoose and is idempotent on repeated ticks', () => {
+  const base = makeBaseConfig();
+
+  // Case 1: Hand-edited Ghosted Space with expired loose apps AND a non-expired app_group.
+  const withLooseAndGroup = structuredClone(base);
+  withLooseAndGroup.spaces.push({
+    id: 'sp-ghosted',
+    name: 'Ghosted',
+    color: '#818c97',
+    ghosted_expires_at: '2027-01-09',
+    apps: [{ id: 'app-loose-1', name: 'Old Loose', url: 'https://loose.example.com/', mode: 'follow' }],
+    app_groups: [
+      {
+        id: 'grp-fresh',
+        name: 'Fresh Hold',
+        ghosted_expires_at: '2027-01-20',
+        apps: [{ id: 'app-fresh-1', name: 'Fresh App', url: 'https://fresh.example.com/', mode: 'follow' }],
+      },
+    ],
+  });
+  withLooseAndGroup.rail.push({ group: { id: 'grp-holding', name: 'Holding', collapsed: false }, spaces: ['sp-ghosted'] });
+
+  const tickMs = Date.parse('2027-01-10T12:00:00Z');
+  const firstPass = pruneExpiredGhostedSpaces(withLooseAndGroup, tickMs);
+  assert.equal(firstPass.changed, true);
+  assert.deepEqual(firstPass.removedIds, []);
+  assert.deepEqual(firstPass.removedGroupIds, []);
+  const ghostAfterFirst = firstPass.config.spaces.find(isGhostedSpaceDef)!;
+  assert.ok(ghostAfterFirst);
+  assert.deepEqual(ghostAfterFirst.apps, []);
+  assert.equal(ghostAfterFirst.app_groups?.length, 1);
+  assert.equal(ghostAfterFirst.ghosted_expires_at, '2027-01-20');
+  assert.deepEqual(validateConfig(firstPass.config).issues.filter((i) => i.level === 'error'), []);
+
+  // Second pass at the same tick must be a complete no-op (idempotent).
+  const secondPass = pruneExpiredGhostedSpaces(firstPass.config, tickMs);
+  assert.equal(secondPass.changed, false);
+  assert.deepEqual(secondPass.removedIds, []);
+  assert.deepEqual(secondPass.removedGroupIds, []);
+
+  // Case 2: Hand-edited Ghosted Space with ONLY expired loose apps (no surviving groups) removes the space cleanly.
+  const onlyLoose = structuredClone(base);
+  onlyLoose.spaces.push({
+    id: 'sp-ghosted',
+    name: 'Ghosted',
+    color: '#818c97',
+    ghosted_expires_at: '2027-01-09',
+    apps: [{ id: 'app-loose-only', name: 'Loose Only', url: 'https://loose-only.example.com/', mode: 'follow' }],
+    app_groups: [],
+  });
+  onlyLoose.rail.push({ group: { id: 'grp-holding', name: 'Holding', collapsed: false }, spaces: ['sp-ghosted'] });
+
+  const loosePruned = pruneExpiredGhostedSpaces(onlyLoose, tickMs);
+  assert.equal(loosePruned.changed, true);
+  assert.deepEqual(loosePruned.removedIds, ['sp-ghosted']);
+  assert.equal(loosePruned.config.spaces.some(isGhostedSpaceDef), false);
+  assert.equal(loosePruned.config.rail.some((e) => 'group' in e && e.group.id === 'grp-holding'), false);
+
+  const looseSecondPass = pruneExpiredGhostedSpaces(loosePruned.config, tickMs);
+  assert.equal(looseSecondPass.changed, false);
+});

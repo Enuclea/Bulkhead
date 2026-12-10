@@ -282,7 +282,7 @@ export function ghostedSpaceItemCount(space: SpaceDef): number {
 export function pruneExpiredGhostedSpaces(
   config: Config,
   nowMs = Date.now(),
-): { config: Config; removedIds: string[]; removedGroupIds: string[] } {
+): { config: Config; removedIds: string[]; removedGroupIds: string[]; changed: boolean } {
   const expiredSpaceIds = new Set<string>();
   const removedGroupIds: string[] = [];
   let changed = false;
@@ -297,33 +297,34 @@ export function pruneExpiredGhostedSpaces(
       const eff = g.ghosted_expires_at ?? sp.ghosted_expires_at;
       if (isGhostedSpaceExpired(eff, nowMs)) {
         removedGroupIds.push(g.id);
-        changed = true;
       } else {
         survivingGroups.push(g);
       }
     }
+    const groupsChanged = survivingGroups.length !== origGroups.length;
     const survivingLoose = isGhostedSpaceExpired(sp.ghosted_expires_at, nowMs) ? [] : origLoose;
-    if (survivingLoose.length !== origLoose.length) changed = true;
+    const looseChanged = survivingLoose.length !== origLoose.length;
 
     const hasRemainingItems = survivingGroups.some((g) => (g.apps?.length ?? 0) > 0) || survivingLoose.length > 0;
     if ((!hasRemainingItems && (origGroups.length > 0 || origLoose.length > 0)) || (!origGroups.length && !origLoose.length && isGhostedSpaceExpired(sp.ghosted_expires_at, nowMs))) {
       expiredSpaceIds.add(sp.id);
       changed = true;
-    } else if (changed && survivingGroups.length !== origGroups.length) {
+    } else if (groupsChanged || looseChanged) {
       sp.app_groups = survivingGroups;
       sp.apps = survivingLoose;
       let latest: string | undefined;
       for (const g of survivingGroups) latest = maxExpiryDate(latest, g.ghosted_expires_at);
       if (latest) sp.ghosted_expires_at = latest;
+      changed = true;
     }
   }
 
-  if (!changed) return { config, removedIds: [], removedGroupIds: [] };
+  if (!changed) return { config, removedIds: [], removedGroupIds: [], changed: false };
   if (expiredSpaceIds.size) {
     next.spaces = next.spaces.filter((sp) => !expiredSpaceIds.has(sp.id));
     next.rail = removeSpacesFromRail(next.rail, expiredSpaceIds);
   }
-  return { config: next, removedIds: [...expiredSpaceIds], removedGroupIds };
+  return { config: next, removedIds: [...expiredSpaceIds], removedGroupIds, changed: true };
 }
 
 export function removeGhostedSpacesFromConfig(config: Config): { config: Config; removedIds: string[] } {
@@ -1370,7 +1371,8 @@ export function mergeSandboxIntoConfig(
       }
     } else {
       // Merge mode (default for normal imports): preserve every existing held group/app intact,
-      // append newly ghosted items deduped by normalized URL, and extend expiry only when new
+      // skip URLs already placed on any non-Ghosted Space (loose apps or app_groups) or already
+      // held in Ghosted, append remaining newly ghosted items, and extend expiry only when new
       // items are actually added.
       const existingLooseApps: AppDef[] = existingGhostSpace ? structuredClone(existingGhostSpace.apps ?? []) : [];
       const mergedGroups: AppGroupDef[] = existingGhostSpace
@@ -1380,6 +1382,13 @@ export function mergeSandboxIntoConfig(
           }))
         : [];
       const seenGhostUrls = new Set<string>();
+      for (const sp of nextSpaces) {
+        if (isGhostedSpaceDef(sp)) continue;
+        for (const a of sp.apps ?? []) seenGhostUrls.add(normUrl(a.url));
+        for (const g of sp.app_groups ?? []) {
+          for (const a of g.apps ?? []) seenGhostUrls.add(normUrl(a.url));
+        }
+      }
       for (const a of existingLooseApps) seenGhostUrls.add(normUrl(a.url));
       for (const g of mergedGroups) {
         for (const a of g.apps ?? []) seenGhostUrls.add(normUrl(a.url));
