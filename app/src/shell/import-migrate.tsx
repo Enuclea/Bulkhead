@@ -349,6 +349,7 @@ export function ImportMigrate({
   };
 
   const switchSourceTab = (kind: ImportSourceKind): void => {
+    if (applying) return;
     const found = sources.find((s) => s.kind === kind);
     setActiveSource(kind);
     setHoldingMode(false);
@@ -1225,6 +1226,7 @@ export function ImportMigrate({
               data-k={`im-src-${src.kind}`}
               aria-pressed={!ghostViewOpen && activeSource === src.kind}
               title={src.detail}
+              disabled={applying}
               onClick={() => switchSourceTab(src.kind)}
             >
               {src.available ? <span class="im-src-dot" /> : null}
@@ -1677,9 +1679,9 @@ export function ImportMigrate({
         <div class="im-foot-status" data-k="im-foot-status">
           {!isDirty && !ghostCounts.total ? (
             <>Sandbox matches your running Bulkhead. Drag profiles or apps onto the sandbox bar, or right-click to Ghost.</>
-          ) : !isDirty && ghostCounts.total > 0 ? (
+          ) : !isDirty && (liveGhostDef || ghostCounts.total > 0) ? (
             <>
-              In sync with Bulkhead · <b>{ghostCounts.total}</b> held in Ghosted (click Ghosted on the rail to open).
+              In sync with Bulkhead · <b>{liveGhostDef ? ghostedSpaceItemCount(liveGhostDef) : ghostCounts.total}</b> held in Ghosted (click Ghosted on the rail to open).
             </>
           ) : (
             <>
@@ -1716,7 +1718,14 @@ export function ImportMigrate({
           <button type="button" class="btn danger" data-k="im-reset" disabled={undoStack.length === 0 && !isDirty && ghostCounts.total === 0} onClick={resetSandbox}>
             Reset
           </button>
-          <button type="button" class="btn primary" data-k="im-apply" disabled={!isDirty || applying} onClick={() => void handleApply()}>
+          <button
+            type="button"
+            class="btn primary"
+            data-k="im-apply"
+            data-applying={applying ? '1' : '0'}
+            disabled={!isDirty || applying}
+            onClick={() => void handleApply()}
+          >
             {applying ? 'Applying…' : 'Apply to Bulkhead'}
           </button>
         </div>

@@ -250,6 +250,7 @@ export async function importMigrateChecks({ site, App, check, waitFor, attempt }
         const names = (await app.state()).shell.rail.flatMap((r) => (r.kind === 'separator' ? [] : r.spaces.map((s) => s.name)));
         return names.includes('AI Workspace') && names.includes('Ghosted');
       }, 8000, 'live rail hot-reload after Apply');
+      await app.seen('document.querySelector(\'[data-k="im-apply"]\')?.getAttribute("data-applying") === "0"', 'initial Apply IPC settled', 8000);
 
       // Inspect history backup & saved config on disk
       const historyDir = path.join(env.userData, 'config', 'history');
@@ -285,7 +286,7 @@ export async function importMigrateChecks({ site, App, check, waitFor, attempt }
     await attempt('Second import (Chrome) preserves Wavebox Ghosted hold with skip-auto-ghost, merge, and repeated Apply', async () => {
       // Switch to Chrome tab (Source B)
       await app.click('im-src-chrome');
-      await app.seen('document.querySelector(\'[data-k="im-incoming-scroll"]\')?.textContent?.includes("MDN Docs")', 'Chrome bookmarks loaded', 5000);
+      await app.seen('document.querySelector(\'[data-k="im-incoming-scroll"]\')?.textContent?.includes("MDN Docs")', 'Chrome bookmarks loaded', 8000);
 
       // D5: Toggle Skip auto-ghost on Chrome, rename MSP Portals -> MSP Core, Apply -> Wavebox Ghosted MUST survive and Chrome items NOT added!
       await app.click('im-skip-auto-ghost');
@@ -298,6 +299,7 @@ export async function importMigrateChecks({ site, App, check, waitFor, attempt }
         const names = (await app.state()).shell.rail.flatMap((r) => (r.kind === 'separator' ? [] : r.spaces.map((s) => s.name)));
         return names.includes('MSP Core') && names.includes('Ghosted');
       }, 8000, 'MSP Core rename applied with live Ghosted intact');
+      await app.seen('document.querySelector(\'[data-k="im-apply"]\')?.getAttribute("data-applying") === "0"', 'skip-auto-ghost Apply IPC settled', 8000);
 
       const afterSkipYaml = parse(fs.readFileSync(env.configFile, 'utf8'));
       const ghostAfterSkip = afterSkipYaml.spaces.find((s) => Boolean(s.ghosted_expires_at));
@@ -318,6 +320,7 @@ export async function importMigrateChecks({ site, App, check, waitFor, attempt }
         const g = cfg.spaces.find((s) => Boolean(s.ghosted_expires_at));
         return (g?.app_groups ?? []).some((grp) => grp.name.includes('Chrome'));
       }, 8000, 'Chrome leftovers merged into Ghosted Space');
+      await app.seen('document.querySelector(\'[data-k="im-apply"]\')?.getAttribute("data-applying") === "0"', 'Chrome merge Apply IPC settled', 8000);
 
       const afterChromeYaml = parse(fs.readFileSync(env.configFile, 'utf8'));
       const ghostAfterChrome = afterChromeYaml.spaces.find((s) => Boolean(s.ghosted_expires_at));
@@ -325,15 +328,17 @@ export async function importMigrateChecks({ site, App, check, waitFor, attempt }
 
       // Repeated Apply with nothing newly placed on Safari tab (rename MSP Core -> MSP Portals) -> Wavebox + Chrome holds survive alongside Safari!
       await app.click('im-src-safari');
-      await app.seen('document.querySelector(\'[data-k="im-incoming-scroll"]\')?.textContent?.includes("Homebrew")', 'Safari bookmarks loaded', 5000);
+      await app.seen('document.querySelector(\'[data-k="im-incoming-scroll"]\')?.textContent?.includes("Homebrew")', 'Safari bookmarks loaded', 8000);
       await app.shell(`document.querySelector('[data-k="im-space-sp-msp"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
       await app.seen('Boolean(document.querySelector(\'[data-k="im-rename-input"]\'))', 'rename input on sp-msp back', 4000);
       await app.type('im-rename-input', 'MSP Portals');
+      await app.seen('!document.querySelector(\'[data-k="im-rename-input"]\') && document.querySelector(\'[data-k="im-sandbox-rail"]\')?.textContent?.includes("MSP Portals")', 'sp-msp renamed back to MSP Portals', 4000);
       await app.click('im-apply');
       await waitFor(async () => {
         const names = (await app.state()).shell.rail.flatMap((r) => (r.kind === 'separator' ? [] : r.spaces.map((s) => s.name)));
         return names.includes('MSP Portals');
       }, 8000, 'MSP Portals restored on live rail');
+      await app.seen('document.querySelector(\'[data-k="im-apply"]\')?.getAttribute("data-applying") === "0"', 'Safari repeated Apply IPC settled', 8000);
 
       const afterRepeatYaml = parse(fs.readFileSync(env.configFile, 'utf8'));
       const ghostAfterRepeat = afterRepeatYaml.spaces.find((s) => Boolean(s.ghosted_expires_at));
@@ -374,11 +379,13 @@ export async function importMigrateChecks({ site, App, check, waitFor, attempt }
       await app.drag(`[data-k="${heldTabOnlySel}"]`, '[data-k="im-add-space-drop"]');
       await app.seen('Boolean(document.querySelector(\'[data-k="im-rename-input"]\'))', 'rename input on rescued Space', 4000);
       await app.type('im-rename-input', 'Rescued Client');
+      await app.seen('!document.querySelector(\'[data-k="im-rename-input"]\') && document.querySelector(\'[data-k="im-sandbox-rail"]\')?.textContent?.includes("Rescued Client")', 'rescued Space renamed to Rescued Client', 4000);
       await app.click('im-apply');
       await waitFor(async () => {
         const names = (await app.state()).shell.rail.flatMap((r) => (r.kind === 'separator' ? [] : r.spaces.map((s) => s.name)));
         return names.includes('Rescued Client');
       }, 8000, 'rescued Space on live rail');
+      await app.seen('document.querySelector(\'[data-k="im-apply"]\')?.getAttribute("data-applying") === "0"', 'rescue Apply IPC settled', 8000);
 
       // Re-open Ghosted Space and click Delete Space -> deletes only Bulkhead's holding Space
       await app.click(`space-${ghostId}`);
