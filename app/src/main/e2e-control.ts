@@ -30,6 +30,7 @@ type Deps = {
   askedMenu: () => { kind: string; id: string | null } | null;
   // The networks the test says this Mac is on, or null for the ones it is really on.
   setNetworks: (list: Present[] | null) => void;
+  setImportHome: (dir: string | null) => void;
   quit: () => void;
 };
 
@@ -275,6 +276,10 @@ export async function startControl(deps: Deps): Promise<void> {
     networks: ({ list }) => {
       deps.setNetworks(Array.isArray(list) ? (list as Present[]) : null);
       services().remote.tick();
+      return true;
+    },
+    setImportHome: ({ dir }) => {
+      deps.setImportHome(typeof dir === 'string' ? dir : null);
       return true;
     },
     // The networks this Mac is really on, and where MCP as it is set would listen on them.

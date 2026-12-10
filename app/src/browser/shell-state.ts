@@ -36,6 +36,9 @@ export type RailSpace = {
   hideCompanion: boolean;
   privacyLockExempt: boolean;
   tabs: number;
+  // Set on the temporary 30-day Ghosted holding Space created by Import & Migrate.
+  ghostedExpiresAt?: string | null;
+  ghostedCount?: number;
 };
 
 export type RailItem =
@@ -445,6 +448,12 @@ export type PrivacyLockView = {
   onePasswordDetail: string;
 };
 
+export type ImportMigrateView = {
+  open: true;
+  ghosted: boolean;
+  revision: number;
+};
+
 export type ShellState = {
   build: BuildInfo;
   theme: ThemeName;
@@ -481,6 +490,8 @@ export type ShellState = {
   markup: string | null;
   // The appearance panel, while it's open.
   look: LookView | null;
+  // The Import & Migrate sandbox stage, while it's open.
+  importMigrate: ImportMigrateView | null;
   // Privacy Lock (screen-share & remote-support safe mode), while engaged.
   privacyLock: PrivacyLockView | null;
   // Rearranging is on: spaces, groups and apps can be dragged. Off, nothing in the layout moves.
@@ -635,6 +646,9 @@ export type Command =
   | { type: 'arrange'; on?: boolean }
   | { type: 'look'; kind: 'space' | 'app' | 'companion-app'; id: string }
   | { type: 'look-close' }
+  | { type: 'import-migrate-open'; ghosted?: boolean }
+  | { type: 'import-migrate-close' }
+  | { type: 'delete-ghosted-space' }
   | { type: 'capture'; mode: 'visible' | 'full' | 'region' }
   | { type: 'capture-region'; rect: Rect | null }
   | { type: 'show-captures' }
@@ -817,6 +831,9 @@ const SPEC: Record<Command['type'], Record<string, Field>> = {
   arrange: { on: 'boolean?' },
   look: { kind: ['space', 'app', 'companion-app'], id: 'string' },
   'look-close': {},
+  'import-migrate-open': { ghosted: 'boolean?' },
+  'import-migrate-close': {},
+  'delete-ghosted-space': {},
   capture: { mode: ['visible', 'full', 'region'] },
   'capture-region': { rect: 'rect?' },
   'show-captures': {},

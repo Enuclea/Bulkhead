@@ -267,6 +267,11 @@ export function validateConfig(raw: unknown): { config: Config | null; issues: I
     if (s.incognito !== undefined && typeof s.incognito !== 'boolean') err(`${p}.incognito`, 'expected true or false');
     if (s.hide_companion !== undefined && typeof s.hide_companion !== 'boolean') err(`${p}.hide_companion`, 'expected true or false');
     if (s.privacy_lock_exempt !== undefined && typeof s.privacy_lock_exempt !== 'boolean') err(`${p}.privacy_lock_exempt`, 'expected true or false');
+    if (s.ghosted_expires_at !== undefined) {
+      if (typeof s.ghosted_expires_at !== 'string' || !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)?$/.test(s.ghosted_expires_at) || Number.isNaN(Date.parse(s.ghosted_expires_at))) {
+        err(`${p}.ghosted_expires_at`, 'expected an ISO date such as "2027-01-09"');
+      }
+    }
     if (s.downloads !== undefined && !isSafeDownloadsPath(s.downloads)) err(`${p}.downloads`, 'expected a folder path under ~/ (excluding ~/Library and dotfiles)');
     if (s.proxy !== undefined && !isValidProxyRule(s.proxy)) err(`${p}.proxy`, 'expected a single proxy URI such as http://host:8080 or socks5://host:1080');
     lifecyclePair(s.lifecycle, `${p}.lifecycle`);
@@ -279,6 +284,19 @@ export function validateConfig(raw: unknown): { config: Config | null; issues: I
         claimId(g.id, `${gp}.id`);
         if (typeof g.name !== 'string' || !g.name.trim()) err(`${gp}.name`, 'an app group needs a name');
         if (g.lifecycle !== undefined && !isPolicy(g.lifecycle)) err(`${gp}.lifecycle`, `expected one of ${POLICY_NAMES.join(', ')}`);
+        if (g.ghosted_whole_profile !== undefined && typeof g.ghosted_whole_profile !== 'boolean') {
+          warn(`${gp}.ghosted_whole_profile`, 'expected true or false; ignored');
+          delete g.ghosted_whole_profile;
+        }
+        if (g.ghosted_expires_at !== undefined) {
+          if (
+            typeof g.ghosted_expires_at !== 'string' ||
+            !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)?$/.test(g.ghosted_expires_at) ||
+            Number.isNaN(Date.parse(g.ghosted_expires_at))
+          ) {
+            err(`${gp}.ghosted_expires_at`, 'expected an ISO date such as "2027-01-09"');
+          }
+        }
         if (g.apps === undefined) g.apps = [];
         apps(g.apps, `${gp}.apps`);
       });

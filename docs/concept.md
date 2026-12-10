@@ -353,5 +353,14 @@ In v0.1.0, one-click screenshot capture, Space-folder saving, arrow/box/blur mar
 - **Transfer:** export to a file and import on another machine, either merged or replacing what's there. Exports can optionally strip client-specific items before sharing.
 - **Mirror:** subscribe to a source (URL, git repo, file share). Mirrored items, such as the company's template groups and standard client spaces, arrive read-only and update automatically. You can layer local overrides on top of anything except templates, which stay golden. Sources can be signed so a tampered source can't push a phishing URL into every tech's app bar.
 
+## Import & Migrate
+
+Open **File → Import & Migrate…** (or the Settings gear menu) on Day 1 or Day 30 to overlay apps, profiles, and bookmarks from **Wavebox** (`.waveboxdata` export or plain local bookmarks), **Chrome / Chromium** (`Bookmarks`), **Safari** (`Bookmarks.plist` or HTML export), or **Firefox / generic Netscape `bookmarks.html`** onto your running Bulkhead layout.
+
+- **Strictly non-destructive on original sources:** Import & Migrate runs 100% locally and read-only. Bulkhead never modifies, deletes, or writes back to Wavebox, Chrome, Safari, Firefox, or any exported file, and never reads OS-encrypted stores (`EncryptedBookmarks2`), cookies, saved passwords, or session tokens.
+- **Sandbox first, backup before Apply:** Changes happen in an editable sandbox copy of your running `bulkhead.config.yaml` with **Undo (`⌘Z`)**, **Preview YAML**, and **Reset**. Clicking **Apply to Bulkhead** saves an automatic pre-change snapshot to `config/history/` before committing the merged layout and preserving all existing Space IDs, order, and apps.
+- **30-day `Ghosted` holding Space:** Any un-imported profile (kept fully constructed with all its apps and tabs intact) or leftover item is automatically parked inside a quiet **Ghosted** Space for 30 days unless you explicitly delete it beforehand. Click **Ghosted** on the rail at any time to rescue an entire profile or a single app back onto your Space Bar, or click **Delete Space** to remove the holding copy early.
+- **Re-importing later:** If you delete the **Ghosted** Space or let it expire automatically after 30 days, only Bulkhead's temporary holding copy is removed. Because your original browser profiles and export files are never altered, you can always re-import the original source again later.
+
 See [examples/bulkhead.config.yaml](examples/bulkhead.config.yaml).
 

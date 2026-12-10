@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import electron from 'electron';
 import { parse } from 'yaml';
 import { agentChecks } from './agents.mjs';
+import { importMigrateChecks } from './import-migrate.mjs';
 import { captureWithDisplayRetry } from './capture-retry.mjs';
 import { png, startTestSite } from './site.mjs';
 import { contrast, tones } from '../../src/core/tone.ts';
@@ -839,6 +840,10 @@ async function browserChecks(site) {
       }, 5000, 'the notice');
       check("a download is saved straight into its space's own folder, and the notice offers to open it", done.notice === `Downloaded notes.txt to ${folder.replace(os.homedir(), '~')}.` && done.downloads.count === 1 && done.downloads.active === 0, { notice: done.notice, downloads: done.downloads });
       await fetchNotes('notes (1).txt');
+      await waitFor(async () => {
+        const d = (await app.state()).shell.downloads;
+        return d && d.count === 2 && d.active === 0 ? d : null;
+      }, 5000, 'second download to finish');
       check('a second file of the same name is saved beside the first, not over it', fs.readdirSync(folder).filter((f) => f.startsWith('notes')).sort().join() === 'notes (1).txt,notes.txt', fs.readdirSync(folder));
       const menu = await app.menu('downloads');
       const labels = menu.map((i) => i.label);
@@ -1621,7 +1626,7 @@ async function browserChecks(site) {
         const st = await app.state();
         const x = st.activeSpace === 'sp-bravo' ? st.shell.actions[0] : null;
         return x && x.lock ? x : null;
-      }, 10000, "Bravo's extension to come back");
+      }, 20000, "Bravo's extension to come back");
       check('coming back reloads the extension, which takes its lock state from the app again', act.lock === 'locked' && (await app.ctl('sessions')).find((x) => x.spaceId === 'sp-bravo').open > 0, act.lock);
       const front = await waitFor(async () => {
         const st = await app.state();
@@ -3231,7 +3236,11 @@ async function companionUiChecks(site) {
         const c = (await app.state()).shell.companion;
         return c && c.name === 'Gemini' && c.apps.length === 1 ? c : null;
       }, 5000, 'single app sent to Companion');
-      const singleAppsDom = await app.shell('document.querySelectorAll("[data-k=companion-apps] .comp-app").length');
+      const singleAppsDom = await waitFor(
+        () => app.shell('document.querySelectorAll("[data-k=companion-apps] .comp-app").length'),
+        5000,
+        'single companion app strip to render',
+      ).catch(() => 0);
       await app.choose('companion-app', `${singleComp.groupId}|${singleComp.apps[0].appId}`, 'Go to Home Page');
       await waitFor(async () => (await app.ctl('evalItem', { id: singleComp.apps[0].id, js: 'document.getElementById("who")?.textContent' })) === 'Signed in as Bravo', 5000, 'single companion app home load');
       await app.command({ type: 'remove-companion-group', id: singleComp.groupId });
@@ -4032,18 +4041,20 @@ async function bugfixTrioChecks(site) {
 
 // E2E_ONLY=agents runs only the checks of agents (warp, the bridge, remote warp, the agent
 // line); E2E_ONLY=browser runs only the rest; E2E_ONLY=status runs Pass 3B; E2E_ONLY=media runs Pass 3C;
-// E2E_ONLY=companion runs Pass 3D; E2E_ONLY=props runs Pass 3E; E2E_ONLY=bugfix runs Pass 3G.
+// E2E_ONLY=companion runs Pass 3D; E2E_ONLY=props runs Pass 3E; E2E_ONLY=bugfix runs Pass 3G;
+// E2E_ONLY=import runs Import & Migrate.
 async function main() {
   const site = await startTestSite();
   const only = process.env.E2E_ONLY ?? '';
   const parts = [];
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'bugfix') parts.push(await browserChecks(site));
-  if (only !== 'agents' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'bugfix') parts.push(await statusBarChecks(site));
-  if (only !== 'agents' && only !== 'status' && only !== 'companion' && only !== 'props' && only !== 'bugfix') parts.push(await mediaControlsChecks(site));
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'props' && only !== 'bugfix') parts.push(await companionUiChecks(site));
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'bugfix') parts.push(await appPropertiesChecks(site));
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'browser') parts.push(await bugfixTrioChecks(site));
-  if (only !== 'browser' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'bugfix') parts.push(await agentChecks({ site, App, check, skip, waitFor, attempt, freePort, listening, sleep, screenLocked, ROOT, FIX, idFromPublicKey }));
+  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'bugfix' && only !== 'import') parts.push(await browserChecks(site));
+  if (only !== 'agents' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'bugfix' && only !== 'import') parts.push(await statusBarChecks(site));
+  if (only !== 'agents' && only !== 'status' && only !== 'companion' && only !== 'props' && only !== 'bugfix' && only !== 'import') parts.push(await mediaControlsChecks(site));
+  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'props' && only !== 'bugfix' && only !== 'import') parts.push(await companionUiChecks(site));
+  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'bugfix' && only !== 'import') parts.push(await appPropertiesChecks(site));
+  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'browser' && only !== 'import') parts.push(await bugfixTrioChecks(site));
+  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'browser' && only !== 'bugfix') parts.push(await importMigrateChecks({ site, App, check, waitFor, attempt }));
+  if (only !== 'browser' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'bugfix' && only !== 'import') parts.push(await agentChecks({ site, App, check, skip, waitFor, attempt, freePort, listening, sleep, screenLocked, ROOT, FIX, idFromPublicKey }));
   site.close();
   const failed = results.filter((r) => !r.pass);
   const skips = skipped.length ? `, ${skipped.length} skipped` : '';

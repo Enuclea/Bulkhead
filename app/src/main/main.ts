@@ -27,6 +27,7 @@ import { Logger } from './log.ts';
 import { PressureWatcher, readPressureLevel } from './memory-pressure.ts';
 import { installMenus } from './menus.ts';
 import { createIconResolver, importIconFile, pickIconDialog } from './icons.ts';
+import { detectLocalSources, parseSourceBuffer, parseSourceFileFromDisk } from './import-sources.ts';
 import { authenticatePrivacyUnlock, lockOnePassword } from './privacy-lock.ts';
 import { autoAnswer, confirm, confirmLeave, permissionPort } from './ui.ts';
 
@@ -123,6 +124,7 @@ if (__E2E__ && arg('test-networks')) {
     .filter(Boolean)
     .map((part) => ({ network: part.slice(0, part.indexOf(':')) as RemoteNetwork, address: part.slice(part.indexOf(':') + 1), name: 'test' }));
 }
+let testImportHome: string | null = __E2E__ && arg('import-home') ? path.resolve(arg('import-home')!) : null;
 
 const liveWindow = (): BrowserWindow | null => (win && !win.isDestroyed() ? win : null);
 
@@ -402,6 +404,90 @@ async function start(): Promise<void> {
     else void menus?.popup(kind, typeof id === 'string' ? id : null, at);
   });
 
+  // Import & Migrate IPC: strictly shell-only, read-only on external sources, backup-first on apply.
+  ipcMain.handle('import:load', (e) => {
+    if (!fromShell(e) || !config) return { error: 'unavailable' };
+    const homeDir = __E2E__ && testImportHome ? testImportHome : undefined;
+    const sources = detectLocalSources(homeDir ? { homeDir } : {});
+    return { config: config.config, sources };
+  });
+  ipcMain.handle('import:pick-file', async (e) => {
+    if (!fromShell(e)) return { canceled: true };
+    const w = liveWindow();
+    if (!w) return { canceled: true };
+    const pick = await dialog.showOpenDialog(w, {
+      title: 'Open Browser Export or Bookmarks',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Browser Exports & Bookmarks', extensions: ['waveboxdata', 'json', 'html', 'htm', 'plist'] },
+        { name: 'All Files', extensions: ['*'] },
+      ],
+    });
+    const file = pick.filePaths[0];
+    if (pick.canceled || !file) return { canceled: true };
+    try {
+      const parsed = parseSourceFileFromDisk(file);
+      return { canceled: false, ...parsed };
+    } catch (err) {
+      return { canceled: false, error: (err as Error).message };
+    }
+  });
+  ipcMain.handle('import:parse-dropped', (e, payload: { name?: unknown; bytes?: unknown }) => {
+    if (!fromShell(e)) return { ok: false, error: 'forbidden' };
+    if (typeof payload?.name !== 'string' || !(payload.bytes instanceof Uint8Array)) {
+      return { ok: false, error: 'invalid file payload' };
+    }
+    try {
+      const parsed = parseSourceBuffer(payload.name, payload.bytes);
+      return { ok: true, ...parsed };
+    } catch (err) {
+      return { ok: false, error: (err as Error).message };
+    }
+  });
+  ipcMain.handle('import:apply', (e, payload: { config?: unknown }) => {
+    if (!fromShell(e) || !config) return { ok: false, error: 'unavailable' };
+    if (b.shellState().privacyLock) return { ok: false, error: 'Unlock Privacy Lock before applying changes.' };
+    const checked = validateConfig(payload?.config);
+    if (!checked.config) {
+      const first = checked.issues.find((i) => i.level === 'error');
+      return { ok: false, error: first ? `${first.path || 'config'}: ${first.message}` : 'Invalid merged config.' };
+    }
+    try {
+      const backupFile = config.applyWithBackup(checked.config, 'pre-import');
+      b.configChanged();
+      const revision = b.shellState().importMigrate?.revision ?? null;
+      log('import', `applied Import & Migrate config (${checked.config.spaces.length} spaces)${backupFile ? `, backup ${path.basename(backupFile)}` : ''}`);
+      return { ok: true, backupFile, revision };
+    } catch (err) {
+      return { ok: false, error: (err as Error).message };
+    }
+  });
+  ipcMain.handle('import:delete-ghosted', (e) => {
+    if (!fromShell(e)) return { ok: false, error: 'forbidden' };
+    if (b.shellState().privacyLock) return { ok: false, error: 'Unlock Privacy Lock first.' };
+    const removed = b.deleteGhostedSpace();
+    const revision = b.shellState().importMigrate?.revision ?? null;
+    return { ok: true, removed, revision };
+  });
+  ipcMain.handle('import:copy-text', (e, text: unknown) => {
+    if (!fromShell(e) || typeof text !== 'string') return false;
+    if (!__E2E__) clipboard.writeText(text);
+    return true;
+  });
+  ipcMain.handle('import:export-yaml', async (e, yamlText: unknown) => {
+    if (!fromShell(e) || typeof yamlText !== 'string') return { ok: false };
+    const w = liveWindow();
+    if (!w) return { ok: false, canceled: true };
+    const r = await dialog.showSaveDialog(w, { title: 'Save Merged Bulkhead Config', defaultPath: 'bulkhead.config.yaml', filters: YAML_FILES });
+    if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+    try {
+      fs.writeFileSync(r.filePath, yamlText, { mode: 0o600 });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: (err as Error).message };
+    }
+  });
+
   win.on('focus', () => {
     eng.closeActionPopups();
     eng.windowFocus(1);
@@ -494,6 +580,9 @@ async function start(): Promise<void> {
       setNetworks: (list) => {
         testNetworks = list;
         menus?.refresh();
+      },
+      setImportHome: (dir) => {
+        testImportHome = dir;
       },
       quit: () => void quit(),
     });

@@ -18,6 +18,7 @@ import { inkOn, tones } from '../core/tone.ts';
 import { isDataPngUri } from '../core/icon.ts';
 import { AGENT_MODES, MODE_LABELS, POLICY_NAMES, type AgentMode } from '../core/types.ts';
 import { GLYPHS, GLYPH_NAMES, graphemeCount, hexToHsv, hsvToHex, hsvToRgb, iconText, matchGlyphs, wheelAt, wheelPoint, type Hsv } from './glyphs.ts';
+import { GHOST_SVG, ImportMigrate, type ImportMigrateApi } from './import-migrate.tsx';
 
 type Api = {
   onState(fn: (state: ShellState) => void): void;
@@ -25,6 +26,7 @@ type Api = {
   ready(): void;
   send(command: Command): void;
   menu(kind: string, id: string | null, at: { x: number; y: number }): void;
+  importMigrate?: ImportMigrateApi;
 };
 
 const api = (window as unknown as { bulkhead: Api }).bulkhead;
@@ -300,6 +302,39 @@ function SpaceRow({ s, tiles }: { s: RailSpace; tiles: boolean }) {
     );
   }
   const key = `space:${s.id}`;
+  if (s.ghostedExpiresAt) {
+    const held = s.ghostedCount ?? 0;
+    return (
+      <div class="sp-row ghost-space-row">
+        <button
+          class="sp ghost-space"
+          data-k={`space-${s.id}`}
+          aria-current={s.active}
+          title={tiles ? `${s.name} (${held} held · 30d hold)` : undefined}
+          onClick={() => send({ type: 'select-space', id: s.id })}
+          onContextMenu={menuAt('space', s.id)}
+        >
+          <span class="ico ghost-ico" dangerouslySetInnerHTML={{ __html: GHOST_SVG }} />
+          <span class="nm">
+            <span class="nm-t">{s.name}</span>
+            <small>{held} held · click to open</small>
+          </span>
+        </button>
+        <button
+          class="sp-del"
+          data-k="delete-ghosted-space"
+          aria-label="Delete Ghosted Space"
+          title="Delete Ghosted Space"
+          onClick={(e) => {
+            e.stopPropagation();
+            send({ type: 'delete-ghosted-space' });
+          }}
+        >
+          ×
+        </button>
+      </div>
+    );
+  }
   const sub = s.incognito ? 'Incognito' : s.audible ? (s.muted ? 'Muted' : 'Playing') : s.asleep ? 'Asleep' : s.tabs ? `${s.tabs} ${s.tabs === 1 ? 'tab' : 'tabs'}` : '';
   return (
     <div class={`sp-row${over(key)}`} {...dropOn(key, { space: (id) => send({ type: 'move-space', id, before: s.id }), rail: (id) => send({ type: 'move-rail', id, before: s.id }) })}>
@@ -2831,6 +2866,7 @@ function Stage({ s }: { s: ShellState }) {
   else if (s.region) body = <Region image={s.region} />;
   else if (s.markup) body = <Markup image={s.markup} />;
   else if (s.look) body = <Look l={s.look} colors={s.colors} locked={Boolean(s.privacyLock)} />;
+  else if (s.importMigrate) body = <ImportMigrate view={s.importMigrate} api={api.importMigrate} onClose={() => send({ type: 'import-migrate-close' })} />;
   else if (s.privacyLock && !sp) {
     const pl = s.privacyLock;
     body = (
@@ -2857,7 +2893,10 @@ function Stage({ s }: { s: ShellState }) {
       <div class="empty">
         <h2>No spaces yet</h2>
         <p>A space is an isolated identity: its own cookies, sign-ins and storage. Add one for each client, and one for yourself.</p>
-        <button class="btn" onClick={() => (editing.value = { kind: 'new-space', id: null })}>Add a space</button>
+        <div style={{ display: 'flex', gap: '8px', justifyContent: 'center' }}>
+          <button class="btn primary" onClick={() => (editing.value = { kind: 'new-space', id: null })}>Add a space</button>
+          <button class="btn" data-k="empty-import-migrate" onClick={() => send({ type: 'import-migrate-open', ghosted: false })}>Import &amp; Migrate…</button>
+        </div>
       </div>
     );
   } else if (s.watch && (!a || a.state === 'blank')) {

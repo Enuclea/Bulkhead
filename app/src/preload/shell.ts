@@ -15,4 +15,14 @@ contextBridge.exposeInMainWorld('bulkhead', {
   send: (command: unknown) => ipcRenderer.send('shell:command', command),
   // Asks the main process for a native menu: for a tab, a space, an app, a group or the rail.
   menu: (kind: string, id: string | null, at: { x: number; y: number }) => ipcRenderer.send('shell:menu', kind, id, at),
+  // Import & Migrate IPC (read-only source scanning, file parsing, and backup-first apply).
+  importMigrate: {
+    load: () => ipcRenderer.invoke('import:load'),
+    pickFile: () => ipcRenderer.invoke('import:pick-file'),
+    parseDropped: (name: string, bytes: Uint8Array) => ipcRenderer.invoke('import:parse-dropped', { name, bytes }),
+    apply: (config: unknown) => ipcRenderer.invoke('import:apply', { config }),
+    deleteGhosted: () => ipcRenderer.invoke('import:delete-ghosted'),
+    copyText: (text: string) => ipcRenderer.invoke('import:copy-text', text),
+    exportYaml: (yamlText: string) => ipcRenderer.invoke('import:export-yaml', yamlText),
+  },
 });

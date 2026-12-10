@@ -32,6 +32,7 @@ import { hostOf, isAllowedUrl, toUrl, validateAppUrl, validateTemplateAppUrl } f
 import { autocompleteCandidates, recordVisit, sanitizeSavedHistory, type AutocompleteEntry, type SavedVisit } from '../core/autocomplete.ts';
 import { certificateDay, hexFingerprint, isPrivateCertServer, maySetAside, serverOf, whatIsWrong } from '../core/certificates.ts';
 import { fileSize, freeName } from '../core/files.ts';
+import { ghostedSpaceItemCount, isGhostedSpaceDef, pruneExpiredGhostedSpaces, removeGhostedSpacesFromConfig } from '../core/import-migrate.ts';
 import { extensionsFor, resolveDefaults, MAX_ICON, type Resolved } from '../config/schema.ts';
 import type { AgentGroupView, AgentItemView, AgentSpaceView, AgentView, AppGroupView, AppSiteEntry, AppView, BuildInfo, CertificateView, Command, CompanionButton, CompanionView, CountView, ItemState, LentMark, LineView, LookView, OnePasswordLockStatus, PrivacyLockView, RailItem, RailSpace, ShellState, SitePromptView, SwitcherEntry, TabView, WarpView, WatchView } from './shell-state.ts';
 import { applyBadgeCount, applyNotified, applyTitleCount, buildCountViews, clearNotifiedOnShow, emptyCount, type CountCandidate, type ItemCount } from './counts.ts';
@@ -44,6 +45,8 @@ export type ConfigPort = {
   readonly config: Config;
   readonly blockedBy: string | null;
   update(next: Config): void;
+  flush?(): void;
+  applyWithBackup?(next: Config, tag?: string): string | null;
   replaceBrokenFile(): void;
   // Earlier versions of a template still in the config's history, newest first.
   templateHistory?(templateId: string): TemplateVersion[];
@@ -301,9 +304,13 @@ export class Browser {
   // Throwaway identities made this session for incognito companion groups, and which Space owns each.
   private readonly sides = new Set<string>();
   private readonly sideOwners = new Map<string, string>();
-  private cover: 'switcher' | 'region' | 'markup' | 'look' | null = null;
+  private cover: 'switcher' | 'region' | 'markup' | 'look' | 'import-migrate' | null = null;
   // What the appearance panel is editing, while it's open.
   private lookTarget: { kind: 'space' | 'app' | 'companion-app'; id: string } | null = null;
+  // Import & Migrate stage state (whether opened straight into the 30-day Ghosted hold view).
+  private importGhosted = false;
+  private importRevision = 0;
+  private lastGhostPruneAt = 0;
   // Rearranging: on, the shell lets spaces, groups and apps be dragged. It is never saved, so
   // every start is with the layout held still.
   private arranging = false;
@@ -453,10 +460,12 @@ export class Browser {
     const savedVol = clampVolume(saved.media?.volume);
     this.mediaVolume = savedVol ?? 1;
     this.mediaMuted = Boolean(saved.media?.muted);
+    this.pruneExpiredGhosted(this.now(), false);
     this.syncAgents();
     for (const space of this.config.spaces) this.restoreSpace(space, saved);
-    const order = railOrder(this.config);
-    const first = saved.activeSpace && this.spaces.has(saved.activeSpace) ? saved.activeSpace : (order[0] ?? null);
+    const order = railOrder(this.config).filter((id) => !isGhostedSpaceDef(spaceById(this.config, id)));
+    const savedValid = saved.activeSpace && this.spaces.has(saved.activeSpace) && !isGhostedSpaceDef(spaceById(this.config, saved.activeSpace));
+    const first = savedValid ? saved.activeSpace! : (order[0] ?? null);
     if (first) this.selectSpace(first, { focus: false });
     void this.restoreStanding();
     this.changed();
@@ -676,6 +685,7 @@ export class Browser {
 
     this.cover = null;
     this.lookTarget = null;
+    this.importGhosted = false;
     this.warpAsk = null;
     this.regionShot = null;
     this.markupShot = null;
@@ -906,6 +916,11 @@ export class Browser {
 
   private selectSpace(id: string, { focus = true } = {}): void {
     if (!this.isSpaceAllowed(id)) return;
+    const def = spaceById(this.config, id);
+    if (isGhostedSpaceDef(def)) {
+      this.openImportMigrate(true);
+      return;
+    }
     if (!this.ensureOpen(id)) return;
     // Going to a space of your own leaves the agent area, and a question about lending something
     // from where you were.
@@ -913,6 +928,7 @@ export class Browser {
     if (this.warpAsk && this.activeSpace !== id) this.warpAsk = null;
     this.cover = null;
     this.lookTarget = null;
+    this.importGhosted = false;
     this.regionShot = null;
     this.markupShot = null;
     // A panel you didn't pin belongs to the moment: it goes when you change space.
@@ -1770,16 +1786,56 @@ export class Browser {
 
   /* ---------- quick switcher and screenshots ---------- */
 
-  private setCover(cover: 'switcher' | 'region' | 'markup' | 'look' | null): void {
+  private setCover(cover: 'switcher' | 'region' | 'markup' | 'look' | 'import-migrate' | null): void {
     this.cover = cover;
     if (cover) this.focusShell += 1;
     if (cover !== 'region') this.regionShot = null;
     if (cover !== 'markup') this.markupShot = null;
     if (cover !== 'look') this.lookTarget = null;
+    if (cover !== 'import-migrate') this.importGhosted = false;
     const item = this.wanted();
     if (item) this.place(item);
     if (!cover) this.focusActive();
     this.changed();
+  }
+
+  openImportMigrate(ghosted = false): void {
+    if (this.privacyLock) return;
+    this.importGhosted = ghosted;
+    this.importRevision += 1;
+    this.setCover('import-migrate');
+  }
+
+  private pruneExpiredGhosted(nowMs: number, reload = true): void {
+    this.lastGhostPruneAt = nowMs;
+    const pruned = pruneExpiredGhostedSpaces(this.config, nowMs);
+    if (!pruned.changed) return;
+    this.deps.config.update(pruned.config);
+    this.deps.config.flush?.();
+    this.log(
+      'import',
+      pruned.removedIds.length
+        ? `removed expired Ghosted holding space (${pruned.removedIds.join(', ')})`
+        : pruned.removedGroupIds.length
+          ? `removed expired Ghosted holding group(s) (${pruned.removedGroupIds.join(', ')})`
+          : 'removed expired loose apps from Ghosted holding space',
+    );
+    if (reload) this.configChanged();
+  }
+
+  deleteGhostedSpace(): boolean {
+    const res = removeGhostedSpacesFromConfig(this.config);
+    if (!res.removedIds.length) return false;
+    if (this.deps.config.applyWithBackup) this.deps.config.applyWithBackup(res.config, 'delete-ghosted');
+    else {
+      this.deps.config.update(res.config);
+      this.deps.config.flush?.();
+    }
+    this.importGhosted = false;
+    this.configChanged();
+    this.notice = 'Deleted Ghosted 30-day holding Space.';
+    this.changed();
+    return true;
   }
 
   // Everything you could go to: spaces, their apps, and every open tab, each with its space.
@@ -2305,6 +2361,7 @@ export class Browser {
       else if (d.action === 'sleep') void this.runOp(item, () => this.doSleep(item, d.why));
       else if (d.action === 'close') void this.runOp(item, () => this.removeItem(item, d.why, { force: true }));
     }
+    if (now - this.lastGhostPruneAt >= 3_600_000) this.pruneExpiredGhosted(now);
     this.sleepIdleSpaces(now);
   }
 
@@ -3232,6 +3289,7 @@ export class Browser {
     this.watch = w;
     this.cover = null;
     this.lookTarget = null;
+    this.importGhosted = false;
     this.regionShot = null;
     this.markupShot = null;
     void this.layout().then(() => this.focusActive());
@@ -3911,8 +3969,12 @@ export class Browser {
       if (this.activeSpace === id) this.activeSpace = null;
     }
     if (!this.activeSpace) {
-      const next = railOrder(this.config)[0];
+      const next = railOrder(this.config).find((id) => !isGhostedSpaceDef(spaceById(this.config, id)));
       if (next) this.selectSpace(next, { focus: false });
+    }
+    if (this.cover === 'import-migrate') {
+      this.importRevision += 1;
+      if (this.importGhosted && !this.config.spaces.some(isGhostedSpaceDef)) this.importGhosted = false;
     }
     // Nothing stays lent that the config, as it is now, wouldn't let be lent.
     this.recheckGrants();
@@ -4251,6 +4313,15 @@ export class Browser {
       case 'look-close':
         if (this.cover === 'look') this.setCover(null);
         return;
+      case 'import-migrate-open':
+        return this.openImportMigrate(Boolean(cmd.ghosted));
+      case 'import-migrate-close':
+        if (this.cover === 'import-migrate') this.setCover(null);
+        return;
+      case 'delete-ghosted-space':
+        if (this.privacyLock) return;
+        this.deleteGhostedSpace();
+        return;
       case 'capture':
         return this.capture(cmd.mode);
       case 'capture-region': {
@@ -4290,7 +4361,7 @@ export class Browser {
         if (this.spaces.has(cmd.id) && this.isSpaceAllowed(cmd.id)) this.selectSpace(cmd.id);
         return;
       case 'cycle-space': {
-        const order = railOrder(this.config).filter((id) => this.isSpaceAllowed(id));
+        const order = railOrder(this.config).filter((id) => this.isSpaceAllowed(id) && !isGhostedSpaceDef(spaceById(this.config, id)));
         if (order.length === 0) return;
         const i = order.indexOf(this.activeSpace ?? '');
         const next = order[(i + Math.sign(cmd.delta) + order.length) % order.length];
@@ -6421,6 +6492,7 @@ export class Browser {
       if (!s || !rt) return null;
       let audible = false;
       for (const item of this.items.values()) if (item.spaceId === id && item.protect.audible) audible = true;
+      const isGhost = isGhostedSpaceDef(s);
       return {
         id,
         name: s.name,
@@ -6428,7 +6500,7 @@ export class Browser {
         abbr: abbreviation(s.name),
         icon: this.resolveIconValue(s.icon),
         iconBackground: s.icon_background ?? null,
-        active: id === this.activeSpace,
+        active: isGhost ? (this.cover === 'import-migrate' && this.importGhosted) : id === this.activeSpace,
         open: rt.opened,
         asleep: rt.asleep,
         audible,
@@ -6437,6 +6509,7 @@ export class Browser {
         hideCompanion: Boolean(s.hide_companion),
         privacyLockExempt: Boolean(s.privacy_lock_exempt),
         tabs: rt.tabs.length,
+        ...(isGhost ? { ghostedExpiresAt: s.ghosted_expires_at ?? null, ghostedCount: ghostedSpaceItemCount(s) } : {}),
       };
     };
     const rawRail: RailItem[] = [];
@@ -6617,6 +6690,7 @@ export class Browser {
       region: this.cover === 'region' && this.regionShot ? `data:image/png;base64,${Buffer.from(this.regionShot.png).toString('base64')}` : null,
       markup: this.cover === 'markup' && this.markupShot ? `${PNG_PREFIX}${Buffer.from(this.markupShot.png).toString('base64')}` : null,
       look: this.cover === 'look' ? this.lookView() : null,
+      importMigrate: this.cover === 'import-migrate' ? { open: true, ghosted: this.importGhosted, revision: this.importRevision } : null,
       privacyLock: this.privacyLockView(),
       arranging: this.arranging,
       canMarkUp: Boolean(this.lastCapture && space && path.dirname(this.lastCapture) === path.resolve(this.capturesDir(space)) && this.notice !== null && this.notice === this.noticeCapture),

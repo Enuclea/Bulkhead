@@ -142,6 +142,7 @@ export function installMenus(deps: MenuDeps) {
           { label: 'Screenshot', submenu: captureMenu() },
           { label: 'Print…', accelerator: 'Cmd+P', click: () => deps.activeContents()?.print() },
           sep,
+          { label: 'Import & Migrate…', click: run({ type: 'import-migrate-open', ghosted: false }) },
           { label: 'Export Config…', click: () => deps.exportConfig() },
           { label: 'Import Config…', click: () => deps.importConfig() },
         ],
@@ -426,6 +427,15 @@ export function installMenus(deps: MenuDeps) {
     const state = browser.shellState();
     const s = find(state, id);
     if (!s) return [];
+    if (s.ghostedExpiresAt) {
+      return [
+        { label: `Ghosted 30-day hold (expires ${s.ghostedExpiresAt})`, enabled: false },
+        sep,
+        { label: 'Open in Import & Migrate…', click: run({ type: 'import-migrate-open', ghosted: true }) },
+        sep,
+        { label: 'Delete Ghosted Space', click: run({ type: 'delete-ghosted-space' }) },
+      ];
+    }
     const life = browser.spaceLifecycle(id);
     const groups = state.rail.filter((r) => r.kind === 'group');
     return [
@@ -835,6 +845,8 @@ export function installMenus(deps: MenuDeps) {
     const state = browser.shellState();
     return [
       { label: `Bulkhead ${state.build.version} (${state.build.commit})`, enabled: false },
+      sep,
+      { label: 'Import & Migrate…', enabled: !state.privacyLock, click: run({ type: 'import-migrate-open', ghosted: false }) },
       sep,
       { label: 'Open Config File', click: () => void shell.openPath(deps.configFile) },
       { label: 'Show Config in Finder', click: () => shell.showItemInFolder(deps.configFile) },
