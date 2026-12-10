@@ -64,6 +64,7 @@ New to Bulkhead? Grab the printable **[Quick-Start Guide (PDF, 4 pages)](docs/Bu
 | **Built-In Capture & Markup** | Capture a tab or region directly into the active Space's folder, annotate with Arrow, Box, and Blur redaction tools, and copy straight to the clipboard. |
 | **Daily-Driver Polish** | Global ticket/inbox count chips, an always-present MediaBar with one-click *Silence* and *Solo*, per-space/app tab sleep policies, 56 built-in icons, and *Slate*, *Graphite*, and *Paper* chrome themes. |
 | **Own Your Config** | Spaces, templates, apps, and site rules live in one plain local YAML file (`bulkhead.config.yaml`) with validated export and consent-gated import — no forced cloud account. |
+| **Import & Migrate** | Overlay profiles, apps, and bookmarks from Wavebox (`.waveboxdata`), Chrome/Chromium, Safari (`Bookmarks.plist`), or Firefox (`bookmarks.html`) inside a non-destructive sandbox with pre-apply backups and a 30-day **Ghosted** holding Space. Original browser profiles and export files are strictly read-only, so even if you delete or expire **Ghosted**, you can always re-import the original source later. |
 
 ### Non-Blocking Background Agent Warp
 

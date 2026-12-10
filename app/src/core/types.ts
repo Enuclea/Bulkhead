@@ -46,7 +46,7 @@ export type CompanionGroupDef = {
 };
 
 // A named cluster of apps on one space's app bar. Local: it belongs to that space only.
-export type AppGroupDef = { id: string; name: string; lifecycle?: PolicyName; apps: AppDef[] };
+export type AppGroupDef = { id: string; name: string; lifecycle?: PolicyName; apps: AppDef[]; ghosted_whole_profile?: boolean };
 
 export type SpaceLifecycle = { apps?: PolicyName; tabs?: PolicyName };
 
@@ -74,6 +74,9 @@ export type SpaceDef = {
   hide_companion?: boolean;
   // Visible during Privacy Lock (screen-share & remote-support safe mode). Default false.
   privacy_lock_exempt?: boolean;
+  // Temporary 30-day holding Space created by Import & Migrate. When present, clicking this Space
+  // opens Import & Migrate directly to the 30-day hold view; pruned automatically after expiry.
+  ghosted_expires_at?: string;
   downloads?: string;
   proxy?: string;
   link_rules?: string[];

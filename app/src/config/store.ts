@@ -159,7 +159,7 @@ export class ConfigStore {
     this.write();
   }
 
-  private write(): void {
+  private write(archivePrior = true): void {
     const next = this.current as unknown as Record<string, unknown>;
     if (!this.doc) {
       this.doc = new Document(next);
@@ -174,10 +174,12 @@ export class ConfigStore {
     this.dirty = false;
     if (hash === this.lastWritten) return;
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    try {
-      const prior = fs.readFileSync(this.file, 'utf8');
-      if (sha(prior) !== hash) this.archive(prior);
-    } catch {}
+    if (archivePrior) {
+      try {
+        const prior = fs.readFileSync(this.file, 'utf8');
+        if (sha(prior) !== hash) this.archive(prior);
+      } catch {}
+    }
     const tmp = `${this.file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, text, { mode: 0o600 });
     fs.renameSync(tmp, this.file);
@@ -192,19 +194,38 @@ export class ConfigStore {
     }
   }
 
-  private archive(text: string, tag = ''): void {
+  private archive(text: string, tag = ''): string | null {
     fs.mkdirSync(this.historyDir, { recursive: true });
     const files = this.historyFiles();
     const latest = files[files.length - 1];
     if (latest && !tag) {
       try {
-        if (sha(fs.readFileSync(path.join(this.historyDir, latest), 'utf8')) === sha(text)) return;
+        if (sha(fs.readFileSync(path.join(this.historyDir, latest), 'utf8')) === sha(text)) return null;
       } catch {}
     }
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    fs.writeFileSync(path.join(this.historyDir, `${stamp}${tag ? `.${tag}` : ''}.yaml`), text, { mode: 0o600 });
+    const dest = path.join(this.historyDir, `${stamp}${tag ? `.${tag}` : ''}.yaml`);
+    fs.writeFileSync(dest, text, { mode: 0o600 });
     const usable = this.historyFiles().filter((f) => !f.includes('.unusable.'));
     for (const old of usable.slice(0, Math.max(0, usable.length - this.keep))) fs.rmSync(path.join(this.historyDir, old), { force: true });
+    return dest;
+  }
+
+  // Writes an explicit pre-change backup snapshot to config/history/ before committing `next`.
+  // Used by Import & Migrate so every Apply leaves an auditable rollback point even if the prior
+  // file matched an older history entry.
+  applyWithBackup(next: Config, tag = 'pre-import'): string | null {
+    this.flush();
+    let backupFile: string | null = null;
+    try {
+      const prior = fs.readFileSync(this.file, 'utf8');
+      backupFile = this.archive(prior, tag);
+    } catch {}
+    this.current = next;
+    this.dirty = true;
+    this.problem = null;
+    this.write(false);
+    return backupFile;
   }
 
   // The earlier versions of a template that the history folder still holds, newest first. A
