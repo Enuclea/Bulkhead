@@ -46,7 +46,15 @@ export type CompanionGroupDef = {
 };
 
 // A named cluster of apps on one space's app bar. Local: it belongs to that space only.
-export type AppGroupDef = { id: string; name: string; lifecycle?: PolicyName; apps: AppDef[]; ghosted_whole_profile?: boolean };
+export type AppGroupDef = {
+  id: string;
+  name: string;
+  lifecycle?: PolicyName;
+  apps: AppDef[];
+  ghosted_whole_profile?: boolean;
+  // Optional per-group 30-day expiry date for groups held inside the temporary Ghosted Space.
+  ghosted_expires_at?: string;
+};
 
 export type SpaceLifecycle = { apps?: PolicyName; tabs?: PolicyName };
 

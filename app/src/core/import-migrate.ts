@@ -57,6 +57,7 @@ export type SandboxAppGroup = {
   apps: SandboxApp[];
   srcId?: string;
   fromWholeProfile?: boolean;
+  expiresAt?: string;
 };
 
 export type SandboxSpace = {
@@ -90,6 +91,7 @@ export type HydratedImportProfile = {
   color: string;
   promotedToSpaceId: string | null;
   ghosted: boolean;
+  expiresAt?: string;
   apps: HydratedImportItem[];
   tabs: HydratedImportItem[];
 };
@@ -248,14 +250,27 @@ export function ghostExpiryDate(nowMs = Date.now(), days = GHOST_HOLD_DAYS): str
   return new Date(nowMs + days * 86_400_000).toISOString().slice(0, 10);
 }
 
+function expiryTimestamp(expiresAt: string | undefined): number {
+  if (!expiresAt) return Number.NaN;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(expiresAt)) return Date.parse(`${expiresAt}T23:59:59.999Z`);
+  return Date.parse(expiresAt);
+}
+
+export function maxExpiryDate(a: string | undefined, b: string | undefined): string | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  const ta = expiryTimestamp(a);
+  const tb = expiryTimestamp(b);
+  if (Number.isNaN(ta)) return b;
+  if (Number.isNaN(tb)) return a;
+  return tb > ta ? b : a;
+}
+
 export function isGhostedSpaceExpired(expiresAt: string | undefined, nowMs = Date.now()): boolean {
   if (!expiresAt) return false;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(expiresAt)) {
-    const endOfDay = Date.parse(`${expiresAt}T23:59:59.999Z`);
-    return !Number.isNaN(endOfDay) && nowMs > endOfDay;
-  }
-  const ts = Date.parse(expiresAt);
-  return !Number.isNaN(ts) && nowMs >= ts;
+  const ts = expiryTimestamp(expiresAt);
+  if (Number.isNaN(ts)) return false;
+  return /^\d{4}-\d{2}-\d{2}$/.test(expiresAt) ? nowMs > ts : nowMs >= ts;
 }
 
 export function ghostedSpaceItemCount(space: SpaceDef): number {
@@ -264,18 +279,51 @@ export function ghostedSpaceItemCount(space: SpaceDef): number {
   return loose + grouped;
 }
 
-export function pruneExpiredGhostedSpaces(config: Config, nowMs = Date.now()): { config: Config; removedIds: string[] } {
-  const expired = new Set<string>();
-  for (const sp of config.spaces) {
-    if (isGhostedSpaceDef(sp) && isGhostedSpaceExpired(sp.ghosted_expires_at, nowMs)) {
-      expired.add(sp.id);
+export function pruneExpiredGhostedSpaces(
+  config: Config,
+  nowMs = Date.now(),
+): { config: Config; removedIds: string[]; removedGroupIds: string[] } {
+  const expiredSpaceIds = new Set<string>();
+  const removedGroupIds: string[] = [];
+  let changed = false;
+  const next = structuredClone(config);
+
+  for (const sp of next.spaces) {
+    if (!isGhostedSpaceDef(sp)) continue;
+    const origGroups = sp.app_groups ?? [];
+    const origLoose = sp.apps ?? [];
+    const survivingGroups: AppGroupDef[] = [];
+    for (const g of origGroups) {
+      const eff = g.ghosted_expires_at ?? sp.ghosted_expires_at;
+      if (isGhostedSpaceExpired(eff, nowMs)) {
+        removedGroupIds.push(g.id);
+        changed = true;
+      } else {
+        survivingGroups.push(g);
+      }
+    }
+    const survivingLoose = isGhostedSpaceExpired(sp.ghosted_expires_at, nowMs) ? [] : origLoose;
+    if (survivingLoose.length !== origLoose.length) changed = true;
+
+    const hasRemainingItems = survivingGroups.some((g) => (g.apps?.length ?? 0) > 0) || survivingLoose.length > 0;
+    if ((!hasRemainingItems && (origGroups.length > 0 || origLoose.length > 0)) || (!origGroups.length && !origLoose.length && isGhostedSpaceExpired(sp.ghosted_expires_at, nowMs))) {
+      expiredSpaceIds.add(sp.id);
+      changed = true;
+    } else if (changed && survivingGroups.length !== origGroups.length) {
+      sp.app_groups = survivingGroups;
+      sp.apps = survivingLoose;
+      let latest: string | undefined;
+      for (const g of survivingGroups) latest = maxExpiryDate(latest, g.ghosted_expires_at);
+      if (latest) sp.ghosted_expires_at = latest;
     }
   }
-  if (!expired.size) return { config, removedIds: [] };
-  const next = structuredClone(config);
-  next.spaces = next.spaces.filter((sp) => !expired.has(sp.id));
-  next.rail = removeSpacesFromRail(next.rail, expired);
-  return { config: next, removedIds: [...expired] };
+
+  if (!changed) return { config, removedIds: [], removedGroupIds: [] };
+  if (expiredSpaceIds.size) {
+    next.spaces = next.spaces.filter((sp) => !expiredSpaceIds.has(sp.id));
+    next.rail = removeSpacesFromRail(next.rail, expiredSpaceIds);
+  }
+  return { config: next, removedIds: [...expiredSpaceIds], removedGroupIds };
 }
 
 export function removeGhostedSpacesFromConfig(config: Config): { config: Config; removedIds: string[] } {
@@ -841,13 +889,14 @@ export function hydrateProfilesFromGhostedSpace(ghostSpace: SpaceDef): HydratedI
   let ci = 0;
   for (const g of groups) {
     if (!g.apps?.length) continue;
-    const whole = g.ghosted_whole_profile !== false;
+    const whole = g.ghosted_whole_profile === true;
     out.push({
       srcId: `held-${g.id}`,
       name: g.name,
       color: IMPORT_PALETTE[ci++ % IMPORT_PALETTE.length]!,
       promotedToSpaceId: null,
       ghosted: whole,
+      expiresAt: g.ghosted_expires_at || ghostSpace.ghosted_expires_at,
       apps: g.apps.map((a) => ({
         id: a.id,
         name: a.name,
@@ -867,6 +916,7 @@ export function hydrateProfilesFromGhostedSpace(ghostSpace: SpaceDef): HydratedI
       color: IMPORT_PALETTE[ci++ % IMPORT_PALETTE.length]!,
       promotedToSpaceId: null,
       ghosted: false,
+      expiresAt: ghostSpace.ghosted_expires_at,
       apps: ghostSpace.apps.map((a) => ({
         id: a.id,
         name: a.name,
@@ -905,6 +955,7 @@ export function configToSandboxSections(config: Config): SandboxSection[] {
       name: g.name,
       locked: true,
       fromWholeProfile: g.ghosted_whole_profile,
+      expiresAt: g.ghosted_expires_at,
       apps: (g.apps ?? []).map((a) => ({
         id: a.id,
         name: a.name,
@@ -1031,6 +1082,9 @@ export function buildGhostedSpace(
   let itemCount = 0;
   const usedIds = new Set<string>();
 
+  const freshExpiry = ghostExpiryDate(opts.nowMs);
+  let latestExpiry: string | undefined;
+
   for (const p of profiles) {
     const anyPlaced = Boolean(p.promotedToSpaceId) || p.apps.some((a) => a.placedIn) || p.tabs.some((t) => t.placedIn);
     const wholeGhost = p.ghosted || (Boolean(opts.includeUnimported) && !anyPlaced);
@@ -1042,12 +1096,16 @@ export function buildGhostedSpace(
         ];
     if (!items.length) continue;
 
+    const groupExpiry = p.expiresAt || freshExpiry;
+    latestExpiry = maxExpiryDate(latestExpiry, groupExpiry);
+
     groups.push({
       id: slugId('grp-ghost', p.name, usedIds),
       name: p.name,
       locked: false,
       srcId: p.srcId,
       fromWholeProfile: wholeGhost,
+      expiresAt: groupExpiry,
       apps: items.map((it) => ({
         id: slugId('app-g', it.name, usedIds),
         name: it.name,
@@ -1068,7 +1126,7 @@ export function buildGhostedSpace(
     name: 'Ghosted',
     color: GHOST_SPACE_COLOR,
     isGhostedSpace: true,
-    expiresAt: opts.existingExpiresAt || ghostExpiryDate(opts.nowMs),
+    expiresAt: maxExpiryDate(opts.existingExpiresAt, latestExpiry) || freshExpiry,
     itemCount,
     existingApps: [],
     appGroups: groups,
@@ -1082,16 +1140,18 @@ export function mergeSandboxIntoConfig(
   baseConfig: Config,
   sandboxSections: readonly SandboxSection[],
   ghostSpace: SandboxSpace | null,
-  opts: { removeGhosted?: boolean; nowMs?: number } = {},
+  opts: { removeGhosted?: boolean; ghostMode?: 'merge' | 'replace'; nowMs?: number } = {},
 ): Config {
   const next = structuredClone(baseConfig);
   const usedIds = collectConfigIds(next);
+  const ghostMode = opts.ghostMode ?? 'merge';
 
   const existingGhostSpace = next.spaces.find(isGhostedSpaceDef) ?? null;
   const baseSpaceMap = new Map(next.spaces.map((s) => [s.id, s]));
 
-  // Remove old Ghosted space IDs from `usedIds` so they can be cleanly replaced if re-emitted.
-  if (existingGhostSpace) {
+  // Only release existing Ghosted space IDs when replacing or deleting it; in merge mode we keep
+  // existing held groups & app IDs intact so newly appended items never collide with them.
+  if (existingGhostSpace && (opts.removeGhosted || ghostMode === 'replace')) {
     usedIds.delete(existingGhostSpace.id.toLowerCase());
     for (const a of existingGhostSpace.apps ?? []) usedIds.delete(a.id.toLowerCase());
     for (const g of existingGhostSpace.app_groups ?? []) {
@@ -1258,53 +1318,133 @@ export function mergeSandboxIntoConfig(
   }
 
   // Handle 30-day Ghosted holding Space.
-  if (!opts.removeGhosted && ghostSpace && ghostSpace.appGroups.some((g) => g.apps.length > 0)) {
-    const ghostId = existingGhostSpace ? existingGhostSpace.id : slugId('sp', 'ghosted', usedIds);
-    usedIds.add(ghostId.toLowerCase());
-    const ghostGroups: AppGroupDef[] = [];
-    for (const g of ghostSpace.appGroups) {
-      const validApps: AppDef[] = [];
-      for (const a of g.apps) {
-        if (!isHttpUrl(a.url)) continue;
-        validApps.push(toAppDef(a, false));
-      }
-      if (validApps.length) {
-        ghostGroups.push({
-          id: slugId('grp-ghost', g.name, usedIds),
-          name: g.name,
-          apps: validApps,
-          ...(g.fromWholeProfile ? { ghosted_whole_profile: true } : {}),
-        });
-      }
-    }
-    if (ghostGroups.length) {
-      const ghostDef: SpaceDef = {
-        id: ghostId,
-        name: 'Ghosted',
-        color: GHOST_SPACE_COLOR,
-        ghosted_expires_at: ghostSpace.expiresAt || ghostExpiryDate(opts.nowMs),
-        apps: [],
-        app_groups: ghostGroups,
-      };
-      nextSpaces.push(ghostDef);
-
-      let holdGroup = nextRail.find((e) => isGroupEntry(e) && (e.group.id === 'grp-holding' || e.group.name.toLowerCase() === HOLDING_SECTION_NAME.toLowerCase()));
-      if (holdGroup && isGroupEntry(holdGroup)) {
-        if (!holdGroup.spaces.includes(ghostId)) holdGroup.spaces.push(ghostId);
-      } else {
-        const holdGroupId = usedIds.has('grp-holding') ? slugId('grp', 'holding', usedIds) : (usedIds.add('grp-holding'), 'grp-holding');
-        nextRail.push({ group: { id: holdGroupId, name: HOLDING_SECTION_NAME, collapsed: false }, spaces: [ghostId] });
-      }
-    }
-  } else if (!opts.removeGhosted && !ghostSpace && existingGhostSpace) {
-    // Keep existing Ghosted Space untouched if caller passed null without explicitly removing it.
-    nextSpaces.push(structuredClone(existingGhostSpace));
-    let holdGroup = nextRail.find((e) => isGroupEntry(e) && (e.group.id === 'grp-holding' || e.group.name.toLowerCase() === HOLDING_SECTION_NAME.toLowerCase()));
+  const placeInHoldingRail = (ghostId: string): void => {
+    const holdGroup = nextRail.find(
+      (e) => isGroupEntry(e) && (e.group.id === 'grp-holding' || e.group.name.toLowerCase() === HOLDING_SECTION_NAME.toLowerCase()),
+    );
     if (holdGroup && isGroupEntry(holdGroup)) {
-      if (!holdGroup.spaces.includes(existingGhostSpace.id)) holdGroup.spaces.push(existingGhostSpace.id);
+      if (!holdGroup.spaces.includes(ghostId)) holdGroup.spaces.push(ghostId);
     } else {
       const holdGroupId = usedIds.has('grp-holding') ? slugId('grp', 'holding', usedIds) : (usedIds.add('grp-holding'), 'grp-holding');
-      nextRail.push({ group: { id: holdGroupId, name: HOLDING_SECTION_NAME, collapsed: false }, spaces: [existingGhostSpace.id] });
+      nextRail.push({ group: { id: holdGroupId, name: HOLDING_SECTION_NAME, collapsed: false }, spaces: [ghostId] });
+    }
+  };
+
+  if (!opts.removeGhosted) {
+    const freshExpiry = ghostExpiryDate(opts.nowMs);
+    if (ghostMode === 'replace') {
+      if (ghostSpace && ghostSpace.appGroups.some((g) => g.apps.length > 0)) {
+        const ghostId = existingGhostSpace ? existingGhostSpace.id : slugId('sp', 'ghosted', usedIds);
+        usedIds.add(ghostId.toLowerCase());
+        const ghostGroups: AppGroupDef[] = [];
+        let latestExpiry: string | undefined;
+        for (const g of ghostSpace.appGroups) {
+          const validApps: AppDef[] = [];
+          for (const a of g.apps) {
+            if (!isHttpUrl(a.url)) continue;
+            validApps.push(toAppDef(a, false));
+          }
+          if (validApps.length) {
+            const grpExpiry = g.expiresAt || ghostSpace.expiresAt || freshExpiry;
+            latestExpiry = maxExpiryDate(latestExpiry, grpExpiry);
+            ghostGroups.push({
+              id: slugId('grp-ghost', g.name, usedIds),
+              name: g.name,
+              apps: validApps,
+              ...(g.fromWholeProfile ? { ghosted_whole_profile: true } : {}),
+              ghosted_expires_at: grpExpiry,
+            });
+          }
+        }
+        if (ghostGroups.length) {
+          nextSpaces.push({
+            id: ghostId,
+            name: 'Ghosted',
+            color: GHOST_SPACE_COLOR,
+            ghosted_expires_at: latestExpiry || ghostSpace.expiresAt || freshExpiry,
+            apps: [],
+            app_groups: ghostGroups,
+          });
+          placeInHoldingRail(ghostId);
+        }
+      }
+    } else {
+      // Merge mode (default for normal imports): preserve every existing held group/app intact,
+      // append newly ghosted items deduped by normalized URL, and extend expiry only when new
+      // items are actually added.
+      const existingLooseApps: AppDef[] = existingGhostSpace ? structuredClone(existingGhostSpace.apps ?? []) : [];
+      const mergedGroups: AppGroupDef[] = existingGhostSpace
+        ? (existingGhostSpace.app_groups ?? []).map((g) => ({
+            ...structuredClone(g),
+            ghosted_expires_at: g.ghosted_expires_at || existingGhostSpace.ghosted_expires_at,
+          }))
+        : [];
+      const seenGhostUrls = new Set<string>();
+      for (const a of existingLooseApps) seenGhostUrls.add(normUrl(a.url));
+      for (const g of mergedGroups) {
+        for (const a of g.apps ?? []) seenGhostUrls.add(normUrl(a.url));
+      }
+
+      let addedNewItems = false;
+      let latestAddedExpiry: string | undefined;
+
+      if (ghostSpace) {
+        for (const g of ghostSpace.appGroups) {
+          const newApps: AppDef[] = [];
+          for (const a of g.apps) {
+            if (!isHttpUrl(a.url)) continue;
+            const nu = normUrl(a.url);
+            if (seenGhostUrls.has(nu)) continue;
+            seenGhostUrls.add(nu);
+            newApps.push(toAppDef(a, false));
+          }
+          if (!newApps.length) continue;
+
+          addedNewItems = true;
+          const grpExpiry = g.expiresAt || freshExpiry;
+          latestAddedExpiry = maxExpiryDate(latestAddedExpiry, grpExpiry);
+
+          const isWhole = Boolean(g.fromWholeProfile);
+          const matching = mergedGroups.find(
+            (eg) => eg.name === g.name && Boolean(eg.ghosted_whole_profile) === isWhole,
+          );
+          if (matching) {
+            matching.apps = [...matching.apps, ...newApps];
+            matching.ghosted_expires_at = maxExpiryDate(matching.ghosted_expires_at, grpExpiry);
+          } else {
+            mergedGroups.push({
+              id: slugId('grp-ghost', g.name, usedIds),
+              name: g.name,
+              apps: newApps,
+              ...(isWhole ? { ghosted_whole_profile: true } : {}),
+              ghosted_expires_at: grpExpiry,
+            });
+          }
+        }
+      }
+
+      const hasGhostContent = mergedGroups.some((g) => g.apps.length > 0) || existingLooseApps.length > 0;
+      if (hasGhostContent) {
+        const ghostId = existingGhostSpace ? existingGhostSpace.id : slugId('sp', 'ghosted', usedIds);
+        usedIds.add(ghostId.toLowerCase());
+        let spaceExpiry: string;
+        if (existingGhostSpace && !addedNewItems) {
+          spaceExpiry = existingGhostSpace.ghosted_expires_at || freshExpiry;
+        } else {
+          let maxExp = maxExpiryDate(existingGhostSpace?.ghosted_expires_at, latestAddedExpiry || freshExpiry);
+          for (const g of mergedGroups) maxExp = maxExpiryDate(maxExp, g.ghosted_expires_at);
+          spaceExpiry = maxExp || freshExpiry;
+        }
+        nextSpaces.push({
+          id: ghostId,
+          name: 'Ghosted',
+          color: GHOST_SPACE_COLOR,
+          ghosted_expires_at: spaceExpiry,
+          apps: existingLooseApps,
+          app_groups: mergedGroups,
+        });
+        placeInHoldingRail(ghostId);
+      }
     }
   }
 
@@ -1313,19 +1453,36 @@ export function mergeSandboxIntoConfig(
   return next;
 }
 
+function isSafePlainYamlString(s: string): boolean {
+  if (!s.length) return false;
+  // Disallow `:`, `#`, `+`, whitespace, quotes, brackets, braces, `~`, etc.
+  if (!/^[A-Za-z0-9._/-]+$/.test(s)) return false;
+  // Disallow leading/trailing dot (`.inf`, `.nan`, `.5`, `...`) or leading dash (`-1`, `---`).
+  if (/^[.-]|\.$/.test(s)) return false;
+  // Disallow YAML boolean / null keywords (1.1 & 1.2).
+  if (/^(true|false|null|yes|no|on|off|y|n)$/i.test(s)) return false;
+  // Disallow integers, floats, scientific notation (`1e5`, `1E-5`), hex (`0x1F`), octal (`0o17`),
+  // binary (`0b101`), and underscored numbers while keeping ISO dates (`2027-01-09`) and durations (`2h`).
+  if (/^(?:\d[\d_]*(?:\.[\d_]*)?(?:[eE][+-]?\d[\d_]*)?|0[xXoObB][0-9a-fA-F_]+)$/.test(s)) return false;
+  return true;
+}
+
 function yamlScalar(v: unknown): string {
   if (v === null) return 'null';
-  if (typeof v === 'boolean' || typeof v === 'number') return String(v);
-  const s = String(v);
-  if (
-    s.length > 0 &&
-    /^[A-Za-z0-9._/:+-]+$/.test(s) &&
-    !/^(true|false|null|yes|no|on|off|~|\d+(\.\d+)?)$/i.test(s) &&
-    !s.startsWith('-')
-  ) {
-    return s;
+  if (typeof v === 'boolean') return String(v);
+  if (typeof v === 'number') {
+    if (Number.isNaN(v)) return '.nan';
+    if (!Number.isFinite(v)) return v > 0 ? '.inf' : '-.inf';
+    return String(v);
   }
-  return JSON.stringify(s);
+  const s = String(v);
+  return isSafePlainYamlString(s) ? s : JSON.stringify(s);
+}
+
+function yamlKey(k: string): string {
+  return /^[A-Za-z_][A-Za-z0-9_-]*$/.test(k) && !/^(true|false|null|yes|no|on|off|y|n)$/i.test(k)
+    ? k
+    : JSON.stringify(k);
 }
 
 function toYamlLines(value: unknown, indent = 0): string[] {
@@ -1342,15 +1499,16 @@ function toYamlLines(value: unknown, indent = 0): string[] {
         }
         entries.forEach(([k, v], idx) => {
           const prefix = idx === 0 ? `${pad}- ` : `${pad}  `;
+          const key = yamlKey(k);
           if (v !== null && typeof v === 'object') {
-            if (Array.isArray(v) && v.length === 0) lines.push(`${prefix}${k}: []`);
-            else if (!Array.isArray(v) && Object.keys(v).length === 0) lines.push(`${prefix}${k}: {}`);
+            if (Array.isArray(v) && v.length === 0) lines.push(`${prefix}${key}: []`);
+            else if (!Array.isArray(v) && Object.keys(v).length === 0) lines.push(`${prefix}${key}: {}`);
             else {
-              lines.push(`${prefix}${k}:`);
+              lines.push(`${prefix}${key}:`);
               lines.push(...toYamlLines(v, indent + 4));
             }
           } else {
-            lines.push(`${prefix}${k}: ${yamlScalar(v)}`);
+            lines.push(`${prefix}${key}: ${yamlScalar(v)}`);
           }
         });
       } else if (Array.isArray(item)) {
@@ -1367,15 +1525,16 @@ function toYamlLines(value: unknown, indent = 0): string[] {
     if (!entries.length) return [`${pad}{}`];
     const lines: string[] = [];
     for (const [k, v] of entries) {
+      const key = yamlKey(k);
       if (v !== null && typeof v === 'object') {
-        if (Array.isArray(v) && v.length === 0) lines.push(`${pad}${k}: []`);
-        else if (!Array.isArray(v) && Object.keys(v).length === 0) lines.push(`${pad}${k}: {}`);
+        if (Array.isArray(v) && v.length === 0) lines.push(`${pad}${key}: []`);
+        else if (!Array.isArray(v) && Object.keys(v).length === 0) lines.push(`${pad}${key}: {}`);
         else {
-          lines.push(`${pad}${k}:`);
+          lines.push(`${pad}${key}:`);
           lines.push(...toYamlLines(v, indent + 2));
         }
       } else {
-        lines.push(`${pad}${k}: ${yamlScalar(v)}`);
+        lines.push(`${pad}${key}: ${yamlScalar(v)}`);
       }
     }
     return lines;

@@ -39,16 +39,6 @@ function readUtf8Safe(filePath: string): string | null {
   }
 }
 
-function readBufferSafe(filePath: string): Buffer | null {
-  try {
-    const stat = fs.statSync(filePath);
-    if (!stat.isFile() || stat.size > MAX_SOURCE_BYTES) return null;
-    return fs.readFileSync(filePath);
-  } catch {
-    return null;
-  }
-}
-
 function isBinaryPlist(buf: Buffer): boolean {
   return buf.length >= 8 && buf.subarray(0, 6).toString('ascii') === 'bplist';
 }
@@ -199,24 +189,37 @@ function detectChromium(homeDir: string): DetectedSource {
   };
 }
 
+function isPermissionError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === 'EPERM' || code === 'EACCES';
+}
+
 function detectSafari(homeDir: string): DetectedSource {
-  const plistPath = path.join(homeDir, 'Library', 'Safari', 'Bookmarks.plist');
+  const safariDir = path.join(homeDir, 'Library', 'Safari');
+  const plistPath = path.join(safariDir, 'Bookmarks.plist');
   let blockedByPermissions = false;
   let profiles: ImportProfile[] = [];
 
   try {
-    if (fs.existsSync(plistPath)) {
-      const buf = readBufferSafe(plistPath);
-      if (buf && buf.length > 0) {
+    const stat = fs.statSync(plistPath);
+    if (stat.isFile() && stat.size > 0 && stat.size <= MAX_SOURCE_BYTES) {
+      const buf = fs.readFileSync(plistPath);
+      if (buf.length > 0) {
         const xml = plistBufferToXml(buf);
         profiles = parseSafariBookmarksPlistXml(xml);
-      } else {
-        blockedByPermissions = true;
       }
     }
   } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    if (code === 'EPERM' || code === 'EACCES') blockedByPermissions = true;
+    if (isPermissionError(e)) {
+      blockedByPermissions = true;
+    } else if ((e as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+      // Under macOS TCC, ~/Library/Safari itself may deny directory reads with EPERM/EACCES.
+      try {
+        fs.readdirSync(safariDir);
+      } catch (dirErr) {
+        if (isPermissionError(dirErr)) blockedByPermissions = true;
+      }
+    }
   }
 
   const totalItems = profiles.reduce((n, p) => n + p.apps.length, 0);

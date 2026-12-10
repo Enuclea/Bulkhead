@@ -288,6 +288,15 @@ export function validateConfig(raw: unknown): { config: Config | null; issues: I
           warn(`${gp}.ghosted_whole_profile`, 'expected true or false; ignored');
           delete g.ghosted_whole_profile;
         }
+        if (g.ghosted_expires_at !== undefined) {
+          if (
+            typeof g.ghosted_expires_at !== 'string' ||
+            !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)?$/.test(g.ghosted_expires_at) ||
+            Number.isNaN(Date.parse(g.ghosted_expires_at))
+          ) {
+            err(`${gp}.ghosted_expires_at`, 'expected an ISO date such as "2027-01-09"');
+          }
+        }
         if (g.apps === undefined) g.apps = [];
         apps(g.apps, `${gp}.apps`);
       });

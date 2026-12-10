@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { parseDocument } from 'yaml';
+import { parse, parseDocument } from 'yaml';
 import { Browser, type ConfigPort, type StatePort } from '../../src/browser/browser.ts';
 import { emptyState } from '../../src/browser/state.ts';
 import { parseCommand } from '../../src/browser/shell-state.ts';
@@ -629,4 +629,296 @@ test('Browser opens Import & Migrate hold view on clicking Ghosted Space, prunes
 test('normUrl deduplicates www, case, and trailing slash while keeping distinct query strings', () => {
   assert.equal(normUrl('https://www.Example.com/admin/'), normUrl('https://example.com/admin'));
   assert.notEqual(normUrl('https://example.com/app?tenant=a'), normUrl('https://example.com/app?tenant=b'));
+});
+
+/* ---------- 6. QA Regressions (D1–D6) ---------- */
+
+test('D1 + D2 + D5: second import merges into existing Ghosted Space, extends expiry only on new items, and skip-auto-ghost preserves live hold', () => {
+  const base = makeBaseConfig();
+  const day0 = Date.parse('2026-12-10T12:00:00Z'); // +30d => 2027-01-09
+  const day10 = Date.parse('2026-12-20T12:00:00Z'); // +30d => 2027-01-19
+  const day15 = Date.parse('2026-12-25T12:00:00Z'); // +30d => 2027-01-24
+
+  // Import Source A (Wavebox) on Day 0: one partial profile + one untouched whole profile.
+  const srcA = hydrateProfiles([
+    {
+      srcId: 'wb-ops',
+      name: 'Enuclea Ops',
+      color: '#7f99ef',
+      apps: [
+        { id: 'a1', name: 'Dash', url: 'https://dash.enuclea.com/', sites: [], isTab: false },
+        { id: 'a2', name: 'Syncro', url: 'https://app.syncromsp.com/', sites: [], isTab: false },
+      ],
+      tabs: [],
+    },
+    {
+      srcId: 'wb-legacy',
+      name: 'Legacy Client',
+      color: '#be9a2a',
+      apps: [{ id: 'a3', name: 'Old Portal', url: 'https://old.client.example/', sites: [], isTab: false }],
+      tabs: [],
+    },
+  ]);
+  srcA[0]!.apps[0]!.placedIn = 'Enuclea';
+  const ghostA = buildGhostedSpace(autoGhostUnimportedProfiles(srcA).profiles, { nowMs: day0 });
+  const afterA = mergeSandboxIntoConfig(base, configToSandboxSections(base), ghostA, { nowMs: day0 });
+  const liveGhostA = afterA.spaces.find(isGhostedSpaceDef)!;
+  assert.equal(liveGhostA.ghosted_expires_at, '2027-01-09');
+  assert.equal(liveGhostA.app_groups?.length, 2);
+
+  // Import Source B (Chrome) on Day 10: one duplicate URL (Syncro) + one brand-new URL (MDN).
+  const srcB = hydrateProfiles([
+    {
+      srcId: 'chr-bar',
+      name: 'Chrome (Work) — Bookmarks Bar',
+      color: '#5cb572',
+      apps: [
+        { id: 'c1', name: 'Syncro Dup', url: 'https://www.app.syncromsp.com', sites: [], isTab: false },
+        { id: 'c2', name: 'MDN Docs', url: 'https://developer.mozilla.org/', sites: [], isTab: false },
+      ],
+      tabs: [],
+    },
+  ]);
+  const ghostB = buildGhostedSpace(autoGhostUnimportedProfiles(srcB).profiles, {
+    nowMs: day10,
+    existingSpaceId: liveGhostA.id,
+  });
+  const afterB = mergeSandboxIntoConfig(afterA, configToSandboxSections(afterA), ghostB, {
+    ghostMode: 'merge',
+    removeGhosted: false,
+    nowMs: day10,
+  });
+
+  const checkedB = validateConfig(afterB);
+  assert.deepEqual(checkedB.issues.filter((i) => i.level === 'error'), []);
+  const liveGhostB = afterB.spaces.find(isGhostedSpaceDef)!;
+  assert.equal(liveGhostB.app_groups?.length, 3);
+  const opsGrp = liveGhostB.app_groups!.find((g) => g.name === 'Enuclea Ops')!;
+  const legacyGrp = liveGhostB.app_groups!.find((g) => g.name === 'Legacy Client')!;
+  const chrGrp = liveGhostB.app_groups!.find((g) => g.name === 'Chrome (Work) — Bookmarks Bar')!;
+  assert.equal(opsGrp.apps.length, 1);
+  assert.equal(opsGrp.ghosted_expires_at, '2027-01-09');
+  assert.equal(legacyGrp.ghosted_whole_profile, true);
+  assert.equal(legacyGrp.ghosted_expires_at, '2027-01-09');
+  assert.equal(chrGrp.apps.length, 1); // Syncro duplicate skipped cleanly!
+  assert.equal(chrGrp.apps[0]!.url, 'https://developer.mozilla.org/');
+  assert.equal(chrGrp.ghosted_expires_at, '2027-01-19');
+  // Space expiry extended to max(existing, now + 30d) because new item was added.
+  assert.equal(liveGhostB.ghosted_expires_at, '2027-01-19');
+
+  // Apply on Day 15 with nothing newly placed / skip auto-ghost (ghostSpace = null) AND with duplicate-only ghostSpace:
+  // existing Ghosted Space and its expiry ('2027-01-19') must stay untouched!
+  const afterSkip = mergeSandboxIntoConfig(afterB, configToSandboxSections(afterB), null, {
+    ghostMode: 'merge',
+    removeGhosted: false,
+    nowMs: day15,
+  });
+  const ghostAfterSkip = afterSkip.spaces.find(isGhostedSpaceDef)!;
+  assert.equal(ghostAfterSkip.app_groups?.length, 3);
+  assert.equal(ghostAfterSkip.ghosted_expires_at, '2027-01-19');
+
+  const dupOnlyGhost = buildGhostedSpace(
+    autoGhostUnimportedProfiles(
+      hydrateProfiles([
+        {
+          srcId: 'dup-src',
+          name: 'Dup Source',
+          color: '#00b3cb',
+          apps: [{ id: 'd1', name: 'MDN Again', url: 'https://www.developer.mozilla.org', sites: [], isTab: false }],
+          tabs: [],
+        },
+      ]),
+    ).profiles,
+    { nowMs: day15 },
+  );
+  const afterDupOnly = mergeSandboxIntoConfig(afterB, configToSandboxSections(afterB), dupOnlyGhost, {
+    ghostMode: 'merge',
+    removeGhosted: false,
+    nowMs: day15,
+  });
+  const ghostAfterDupOnly = afterDupOnly.spaces.find(isGhostedSpaceDef)!;
+  assert.equal(ghostAfterDupOnly.app_groups?.length, 3);
+  assert.equal(ghostAfterDupOnly.ghosted_expires_at, '2027-01-19');
+
+  // Per-group expiry pruning: on 2027-01-11, Wavebox groups (2027-01-09) expire while Chrome (2027-01-19) survives!
+  const partialPrune = pruneExpiredGhostedSpaces(afterB, Date.parse('2027-01-11T00:00:00Z'));
+  assert.equal(partialPrune.removedIds.length, 0);
+  assert.equal(partialPrune.removedGroupIds.length, 2);
+  const survivingGhost = partialPrune.config.spaces.find(isGhostedSpaceDef)!;
+  assert.equal(survivingGhost.app_groups?.length, 1);
+  assert.equal(survivingGhost.app_groups![0]!.name, 'Chrome (Work) — Bookmarks Bar');
+
+  // On 2027-01-21, Chrome's group also expires -> entire Ghosted Space & Holding group removed!
+  const fullPrune = pruneExpiredGhostedSpaces(partialPrune.config, Date.parse('2027-01-21T00:00:00Z'));
+  assert.equal(fullPrune.removedIds.length, 1);
+  assert.equal(fullPrune.config.spaces.some(isGhostedSpaceDef), false);
+  assert.equal(fullPrune.config.rail.some((e) => 'group' in e && e.group.id === 'grp-holding'), false);
+});
+
+test('D3: renderMergedConfigYaml round-trips tricky YAML scalar names with exact parity via yaml.parse', () => {
+  const trickyNames = [
+    'TODO:',
+    'Clients:',
+    '1e5',
+    '1E-5',
+    '.inf',
+    '-.inf',
+    '.NaN',
+    '0x1F',
+    '0o77',
+    '0b101',
+    '+1',
+    '-1',
+    '0',
+    '3.14',
+    'true',
+    'false',
+    'null',
+    'yes',
+    'no',
+    'on',
+    'off',
+    'y',
+    'n',
+    '~',
+    '#tag',
+    'a: b',
+    'a # b',
+    'quote"here',
+  ];
+
+  const base = makeBaseConfig();
+  const sections = configToSandboxSections(base);
+  sections[0]!.spaces.push({
+    id: 'sp-tricky-temp',
+    name: 'TODO:',
+    color: '#7f99ef',
+    isNew: true,
+    existingApps: trickyNames.map((name, i) => ({
+      id: `app-t-${i}`,
+      name,
+      url: `https://example.com/item/${i}`,
+      mode: 'follow' as const,
+    })),
+    appGroups: [
+      {
+        id: 'grp-clients-colon',
+        name: 'Clients:',
+        locked: false,
+        apps: [{ id: 'app-c1', name: '1e5', url: 'https://clients.example.com/', mode: 'follow' }],
+      },
+    ],
+  });
+
+  const merged = mergeSandboxIntoConfig(base, sections, null, { nowMs: Date.parse('2026-12-10T12:00:00Z') });
+  const yamlText = renderMergedConfigYaml(merged);
+  const doc = parseDocument(yamlText);
+  assert.deepEqual(doc.errors, []);
+
+  const parsed = parse(yamlText) as Config;
+  assert.deepEqual(parsed, merged);
+
+  const todoSpace = parsed.spaces.find((s) => s.name === 'TODO:');
+  assert.ok(todoSpace);
+  assert.deepEqual(
+    todoSpace.apps?.map((a) => a.name),
+    trickyNames,
+  );
+  assert.equal(todoSpace.app_groups?.[0]?.name, 'Clients:');
+  assert.equal(todoSpace.app_groups?.[0]?.apps?.[0]?.name, '1e5');
+
+  const validated = validateConfig(parsed);
+  assert.deepEqual(validated.issues.filter((i) => i.level === 'error'), []);
+});
+
+test('D4: hydrateProfilesFromGhostedSpace hydrates partial leftover groups as partial, not whole profiles', () => {
+  const ghostSpace = {
+    id: 'sp-ghosted',
+    name: 'Ghosted',
+    color: '#818c97',
+    ghosted_expires_at: '2027-01-09',
+    apps: [],
+    app_groups: [
+      {
+        id: 'grp-whole',
+        name: 'Whole Profile',
+        ghosted_whole_profile: true,
+        ghosted_expires_at: '2027-01-09',
+        apps: [{ id: 'a1', name: 'App 1', url: 'https://one.example/', mode: 'follow' as const }],
+      },
+      {
+        id: 'grp-partial-omitted',
+        name: 'Partial Omitted',
+        ghosted_expires_at: '2027-01-12',
+        apps: [{ id: 'a2', name: 'App 2', url: 'https://two.example/', mode: 'follow' as const }],
+      },
+      {
+        id: 'grp-partial-false',
+        name: 'Partial False',
+        ghosted_whole_profile: false,
+        ghosted_expires_at: '2027-01-14',
+        apps: [{ id: 'a3', name: 'App 3', url: 'https://three.example/', mode: 'follow' as const }],
+      },
+    ],
+  };
+
+  const hydrated = hydrateProfilesFromGhostedSpace(ghostSpace);
+  assert.equal(hydrated.length, 3);
+
+  const whole = hydrated.find((p) => p.name === 'Whole Profile')!;
+  assert.equal(whole.ghosted, true);
+  assert.equal(whole.apps[0]!.ghosted, false);
+  assert.equal(whole.expiresAt, '2027-01-09');
+
+  const partialOmitted = hydrated.find((p) => p.name === 'Partial Omitted')!;
+  assert.equal(partialOmitted.ghosted, false);
+  assert.equal(partialOmitted.apps[0]!.ghosted, true);
+  assert.equal(partialOmitted.expiresAt, '2027-01-12');
+
+  const partialFalse = hydrated.find((p) => p.name === 'Partial False')!;
+  assert.equal(partialFalse.ghosted, false);
+  assert.equal(partialFalse.apps[0]!.ghosted, true);
+  assert.equal(partialFalse.expiresAt, '2027-01-14');
+});
+
+test('D6: detectLocalSources reports Safari as Protected when ~/Library/Safari or Bookmarks.plist denies access', () => {
+  const dirUnreadableFolder = makeTempDir('bulkhead-safari-dir-tcc-');
+  const dirUnreadableFile = makeTempDir('bulkhead-safari-file-tcc-');
+  const dirEmpty = makeTempDir('bulkhead-safari-empty-');
+  const blockedFolder = path.join(dirUnreadableFolder, 'Library', 'Safari');
+  const blockedFileDir = path.join(dirUnreadableFile, 'Library', 'Safari');
+  const blockedFile = path.join(blockedFileDir, 'Bookmarks.plist');
+
+  try {
+    // 1. Unreadable ~/Library/Safari folder (simulates macOS TCC denial on the folder itself)
+    fs.mkdirSync(blockedFolder, { recursive: true });
+    fs.writeFileSync(path.join(blockedFolder, 'Bookmarks.plist'), '<plist/>');
+    fs.chmodSync(blockedFolder, 0o000);
+
+    const resFolder = detectLocalSources({ homeDir: dirUnreadableFolder }).find((s) => s.kind === 'safari')!;
+    assert.equal(resFolder.available, false);
+    assert.match(resFolder.detail, /Protected/i);
+    assert.match(resFolder.hint ?? '', /Full Disk Access/i);
+
+    // 2. Readable ~/Library/Safari folder but unreadable Bookmarks.plist
+    fs.mkdirSync(blockedFileDir, { recursive: true });
+    fs.writeFileSync(blockedFile, '<plist/>');
+    fs.chmodSync(blockedFile, 0o000);
+
+    const resFile = detectLocalSources({ homeDir: dirUnreadableFile }).find((s) => s.kind === 'safari')!;
+    assert.equal(resFile.available, false);
+    assert.match(resFile.detail, /Protected/i);
+
+    // 3. Readable empty ~/Library/Safari folder (genuinely no bookmarks file)
+    fs.mkdirSync(path.join(dirEmpty, 'Library', 'Safari'), { recursive: true });
+    const resEmpty = detectLocalSources({ homeDir: dirEmpty }).find((s) => s.kind === 'safari')!;
+    assert.equal(resEmpty.available, false);
+    assert.equal(resEmpty.detail, 'No Safari bookmarks found');
+  } finally {
+    try { fs.chmodSync(blockedFolder, 0o700); } catch {}
+    try { fs.chmodSync(blockedFile, 0o600); } catch {}
+    fs.rmSync(dirUnreadableFolder, { recursive: true, force: true });
+    fs.rmSync(dirUnreadableFile, { recursive: true, force: true });
+    fs.rmSync(dirEmpty, { recursive: true, force: true });
+  }
 });

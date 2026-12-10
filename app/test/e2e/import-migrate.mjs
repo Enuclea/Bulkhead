@@ -72,7 +72,20 @@ spaces:
   fs.mkdirSync(chrDef, { recursive: true });
   const chrBm = path.join(chrDef, 'Bookmarks');
   fs.writeFileSync(path.join(path.dirname(chrDef), 'Local State'), JSON.stringify({ profile: { info_cache: { Default: { name: 'Work Chrome' } } } }));
-  fs.writeFileSync(chrBm, JSON.stringify({ roots: { bookmark_bar: { type: 'folder', children: [{ type: 'url', name: 'MDN Docs', url: 'https://developer.mozilla.org/' }] } } }));
+  fs.writeFileSync(
+    chrBm,
+    JSON.stringify({
+      roots: {
+        bookmark_bar: {
+          type: 'folder',
+          children: [
+            { type: 'url', name: 'MDN Docs', url: 'https://developer.mozilla.org/' },
+            { type: 'url', name: 'Chrome Extra', url: 'https://web.dev/' },
+          ],
+        },
+      },
+    }),
+  );
   fs.mkdirSync(path.join(fakeHome, 'Library', 'Application Support', 'Arc', 'User Data', 'NativeMessagingHosts'), { recursive: true });
 
   // Synthetic Safari binary Bookmarks.plist
@@ -224,10 +237,11 @@ export async function importMigrateChecks({ site, App, check, waitFor, attempt }
       // Verify live Bulkhead rail is STILL untouched before Apply!
       const liveBefore = (await app.state()).shell.rail.flatMap((r) => (r.kind === 'separator' ? [] : r.spaces.map((s) => s.name)));
 
-      // Preview YAML modal
+      // Preview YAML modal (verify D3 round-trip validity with yaml.parse!)
       await app.click('im-yaml');
       await app.seen('Boolean(document.querySelector(\'[data-k="im-yaml-pre"]\'))', 'YAML preview drawer', 4000);
       const yamlPreview = await app.shell('document.querySelector(\'[data-k="im-yaml-pre"]\')?.textContent ?? ""');
+      const parsedPreview = parse(yamlPreview);
       await app.click('im-close-yaml');
 
       // Apply to Bulkhead!
@@ -245,12 +259,14 @@ export async function importMigrateChecks({ site, App, check, waitFor, attempt }
       const savedImported = savedEnuclea?.app_groups?.find((g) => g.name === 'Imported');
       const savedGhost = savedYaml.spaces.find((s) => Boolean(s.ghosted_expires_at));
       const heldTabOnly = savedGhost?.app_groups?.find((g) => g.name === 'Client TabOnly');
+      const heldOps = savedGhost?.app_groups?.find((g) => g.name === 'Enuclea Ops');
 
       check(
-        'Import & Migrate: live rail untouched pre-Apply, URL dedupe & Link Engine sites preserved, backup written, auto-ghost creates 30-day Ghosted Space',
+        'Import & Migrate: live rail untouched pre-Apply, Preview YAML parses cleanly, URL dedupe & Link Engine sites preserved, backup written, auto-ghost creates 30-day Ghosted Space',
         !liveBefore.includes('AI Workspace') &&
           importedCount === 1 &&
-          yamlPreview.includes('version: 1') &&
+          parsedPreview?.version === 1 &&
+          parsedPreview?.spaces?.some((s) => s.name === 'AI Workspace') &&
           yamlPreview.includes('enuclea.com') &&
           backups.length >= 1 &&
           savedEnuclea?.privacy_lock_exempt === true &&
@@ -258,8 +274,84 @@ export async function importMigrateChecks({ site, App, check, waitFor, attempt }
           savedImported?.apps?.[0]?.sites?.includes('enuclea.com') &&
           Boolean(savedGhost?.ghosted_expires_at) &&
           heldTabOnly?.ghosted_whole_profile === true &&
-          heldTabOnly?.apps?.length === 1,
-        { liveBefore, importedCount, backups: backups.length, savedImported, savedGhost: savedGhost?.ghosted_expires_at, heldTabOnly },
+          heldTabOnly?.apps?.length === 1 &&
+          heldOps?.ghosted_whole_profile !== true,
+        { liveBefore, importedCount, backups: backups.length, savedImported, savedGhost: savedGhost?.ghosted_expires_at, heldTabOnly, heldOps },
+      );
+    });
+
+    // 5b. D1 + D5 Regression: Second import (Chrome) + skip-auto-ghost preserves Source A's Ghosted Space,
+    // then second import Apply merges Chrome leftovers alongside Source A, then repeated Apply with nothing placed keeps all holds intact!
+    await attempt('Second import (Chrome) preserves Wavebox Ghosted hold with skip-auto-ghost, merge, and repeated Apply', async () => {
+      // Switch to Chrome tab (Source B)
+      await app.click('im-src-chrome');
+      await app.seen('document.querySelector(\'[data-k="im-incoming-scroll"]\')?.textContent?.includes("MDN Docs")', 'Chrome bookmarks loaded', 5000);
+
+      // D5: Toggle Skip auto-ghost on Chrome, rename MSP Portals -> MSP Core, Apply -> Wavebox Ghosted MUST survive and Chrome items NOT added!
+      await app.click('im-skip-auto-ghost');
+      await app.shell(`document.querySelector('[data-k="im-space-sp-msp"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+      await app.seen('Boolean(document.querySelector(\'[data-k="im-rename-input"]\'))', 'rename input on sp-msp', 4000);
+      await app.type('im-rename-input', 'MSP Core');
+      await app.seen('!document.querySelector(\'[data-k="im-rename-input"]\') && document.querySelector(\'[data-k="im-sandbox-rail"]\')?.textContent?.includes("MSP Core")', 'sp-msp renamed to MSP Core', 4000);
+      await app.click('im-apply');
+      await waitFor(async () => {
+        const names = (await app.state()).shell.rail.flatMap((r) => (r.kind === 'separator' ? [] : r.spaces.map((s) => s.name)));
+        return names.includes('MSP Core') && names.includes('Ghosted');
+      }, 8000, 'MSP Core rename applied with live Ghosted intact');
+
+      const afterSkipYaml = parse(fs.readFileSync(env.configFile, 'utf8'));
+      const ghostAfterSkip = afterSkipYaml.spaces.find((s) => Boolean(s.ghosted_expires_at));
+      const skipGroups = (ghostAfterSkip?.app_groups ?? []).map((g) => g.name);
+
+      // D1: Re-enable auto-ghost, drop MDN Docs onto sp-msp, Apply -> Chrome Extra is auto-ghosted AND Wavebox groups stay intact!
+      await app.click('im-skip-auto-ghost');
+      const mdnSel = await app.shell(`(() => {
+        const chips = [...document.querySelectorAll('[data-k^="im-chip-"]')];
+        const hit = chips.find((c) => c.textContent.includes('MDN Docs'));
+        return hit ? hit.getAttribute('data-k') : null;
+      })()`);
+      await app.drag(`[data-k="${mdnSel}"]`, '[data-k="im-space-sp-msp"]');
+      await app.seen('Boolean(document.querySelector(\'[data-k="im-imported-grp-sp-msp"]\'))', 'MDN Docs added to sp-msp Imported', 4000);
+      await app.click('im-apply');
+      await waitFor(async () => {
+        const cfg = parse(fs.readFileSync(env.configFile, 'utf8'));
+        const g = cfg.spaces.find((s) => Boolean(s.ghosted_expires_at));
+        return (g?.app_groups ?? []).some((grp) => grp.name.includes('Chrome'));
+      }, 8000, 'Chrome leftovers merged into Ghosted Space');
+
+      const afterChromeYaml = parse(fs.readFileSync(env.configFile, 'utf8'));
+      const ghostAfterChrome = afterChromeYaml.spaces.find((s) => Boolean(s.ghosted_expires_at));
+      const chromeMergeGroups = (ghostAfterChrome?.app_groups ?? []).map((g) => g.name);
+
+      // Repeated Apply with nothing newly placed on Safari tab (rename MSP Core -> MSP Portals) -> Wavebox + Chrome holds survive alongside Safari!
+      await app.click('im-src-safari');
+      await app.seen('document.querySelector(\'[data-k="im-incoming-scroll"]\')?.textContent?.includes("Homebrew")', 'Safari bookmarks loaded', 5000);
+      await app.shell(`document.querySelector('[data-k="im-space-sp-msp"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+      await app.seen('Boolean(document.querySelector(\'[data-k="im-rename-input"]\'))', 'rename input on sp-msp back', 4000);
+      await app.type('im-rename-input', 'MSP Portals');
+      await app.click('im-apply');
+      await waitFor(async () => {
+        const names = (await app.state()).shell.rail.flatMap((r) => (r.kind === 'separator' ? [] : r.spaces.map((s) => s.name)));
+        return names.includes('MSP Portals');
+      }, 8000, 'MSP Portals restored on live rail');
+
+      const afterRepeatYaml = parse(fs.readFileSync(env.configFile, 'utf8'));
+      const ghostAfterRepeat = afterRepeatYaml.spaces.find((s) => Boolean(s.ghosted_expires_at));
+      const repeatGroups = (ghostAfterRepeat?.app_groups ?? []).map((g) => g.name);
+
+      check(
+        'Import & Migrate (D1+D5): skip-auto-ghost preserves live Ghosted, second import merges without wiping prior hold, and repeated Apply preserves all groups',
+        skipGroups.includes('Client TabOnly') &&
+          skipGroups.includes('Enuclea Ops') &&
+          !skipGroups.some((n) => n.includes('Chrome')) &&
+          chromeMergeGroups.includes('Client TabOnly') &&
+          chromeMergeGroups.includes('Enuclea Ops') &&
+          chromeMergeGroups.some((n) => n.includes('Chrome')) &&
+          repeatGroups.includes('Client TabOnly') &&
+          repeatGroups.includes('Enuclea Ops') &&
+          repeatGroups.some((n) => n.includes('Chrome')) &&
+          repeatGroups.some((n) => n.includes('Safari')),
+        { skipGroups, chromeMergeGroups, repeatGroups },
       );
     });
 
@@ -305,15 +397,27 @@ export async function importMigrateChecks({ site, App, check, waitFor, attempt }
         themesSeen.push(await app.shell('document.documentElement.dataset.theme'));
       }
 
+      // Privacy Lock while Import & Migrate is open: immediately closes stage and blocks reopening while locked
+      await app.ctl('answer', { confirm: true });
+      await app.command({ type: 'privacy-lock', keepCurrent: false });
+      await app.seen('!document.querySelector(\'[data-k="import-migrate"]\')', 'Privacy Lock closes Import & Migrate stage', 4000);
+      const lockedState = (await app.state()).shell;
+      await app.command({ type: 'import-migrate-open', ghosted: false });
+      const stillClosedWhileLocked = await app.shell('!document.querySelector(\'[data-k="import-migrate"]\')');
+      await app.command({ type: 'privacy-unlock' });
+      await waitFor(async () => !(await app.state()).shell.privacyLock, 5000, 'Privacy Lock unlocked');
+
       // Confirm zero source browser files were modified
       const untouched = env.sourceFiles.every((f) => shaFile(f) === beforeHashes[f]);
 
       check(
-        'Import & Migrate: clicking live Ghosted opens 30d hold banner, rescues profile, deletes Ghosted Space cleanly, supports all 3 themes, and never modifies source files',
+        'Import & Migrate: clicking live Ghosted opens 30d hold banner, rescues profile, deletes Ghosted Space cleanly, supports all 3 themes, obeys Privacy Lock, and never modifies source files',
         bannerText.includes("We're holding on to this for you for 30 days") &&
           themesSeen.join(',') === 'slate,graphite,paper' &&
+          Boolean(lockedState.privacyLock) &&
+          stillClosedWhileLocked &&
           untouched,
-        { bannerText: bannerText.slice(0, 100), themesSeen, untouched },
+        { bannerText: bannerText.slice(0, 100), themesSeen, locked: Boolean(lockedState.privacyLock), stillClosedWhileLocked, untouched },
       );
     });
 

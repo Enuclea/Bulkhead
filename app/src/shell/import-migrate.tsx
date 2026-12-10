@@ -16,11 +16,13 @@ import {
   countGhosted,
   countUnimported,
   ghostExpiryDate,
+  ghostedSpaceItemCount,
   hydrateProfiles,
   hydrateProfilesFromGhostedSpace,
   isGhostedSpaceDef,
   mergeSandboxIntoConfig,
   normUrl,
+  removeGhostedSpacesFromConfig,
   renderMergedConfigYaml,
   slugId,
   type DetectedSource,
@@ -55,7 +57,7 @@ type UndoSnap = {
   activeSpaceId: string;
   profiles: HydratedImportProfile[];
   stats: { newSpaces: number; importedApps: number };
-  ghostSpaceDismissed: boolean;
+  skipImportAutoGhost: boolean;
   holdingMode: boolean;
 };
 
@@ -96,7 +98,8 @@ export function ImportMigrate({
   const [expandedTabs, setExpandedTabs] = useState<Set<string>>(() => new Set());
   const [searchText, setSearchText] = useState('');
   const [hideGhosted, setHideGhosted] = useState(false);
-  const [ghostSpaceDismissed, setGhostSpaceDismissed] = useState(false);
+  // Skips auto-ghosting/staging leftovers for the current new import only; never deletes an already-live Ghosted Space.
+  const [skipImportAutoGhost, setSkipImportAutoGhost] = useState(false);
   const [ghostViewOpen, setGhostViewOpen] = useState(view.ghosted);
   // True when profiles were hydrated directly from an existing live Ghosted Space on disk.
   const [holdingMode, setHoldingMode] = useState(false);
@@ -174,7 +177,7 @@ export function ImportMigrate({
         setIncomingLabel(`Incoming from ${preferred?.label ?? 'Wavebox'}`);
         setLastAppliedGhostSig('');
       }
-      setGhostSpaceDismissed(false);
+      setSkipImportAutoGhost(false);
       setSelectedAppKeys(new Set());
       setExpandedTabs(new Set());
       setUndoStack([]);
@@ -197,30 +200,49 @@ export function ImportMigrate({
   const liveSections = useMemo(() => (baseConfig ? configToSandboxSections(baseConfig) : []), [baseConfig]);
   const liveGhostDef = useMemo(() => baseConfig?.spaces.find(isGhostedSpaceDef) ?? null, [baseConfig]);
 
-  const currentGhostSpace = useMemo(() => {
-    if (ghostSpaceDismissed) return null;
-    const built = buildGhostedSpace(profiles, {
-      dismissed: ghostSpaceDismissed,
+  const stagedNewGhostSpace = useMemo(() => {
+    if (holdingMode || skipImportAutoGhost) return null;
+    return buildGhostedSpace(profiles, {
+      dismissed: false,
       includeUnimported: false,
       existingSpaceId: liveGhostDef?.id,
-      existingExpiresAt: liveGhostDef?.ghosted_expires_at,
     });
-    if (built) return built;
-    if (!holdingMode && liveGhostDef) {
+  }, [profiles, holdingMode, skipImportAutoGhost, liveGhostDef]);
+
+  const currentGhostSpace = useMemo(() => {
+    if (holdingMode) {
+      return buildGhostedSpace(profiles, {
+        includeUnimported: false,
+        existingSpaceId: liveGhostDef?.id,
+        existingExpiresAt: liveGhostDef?.ghosted_expires_at,
+      });
+    }
+    if (liveGhostDef) {
       return allSpaces(liveSections).find((s) => s.isGhostedSpace) ?? null;
     }
-    return null;
-  }, [profiles, ghostSpaceDismissed, liveGhostDef, holdingMode, liveSections]);
+    return stagedNewGhostSpace;
+  }, [profiles, holdingMode, liveGhostDef, liveSections, stagedNewGhostSpace]);
 
   const railDirty = useMemo(
     () => JSON.stringify(sandboxSections) !== JSON.stringify(liveSections),
     [sandboxSections, liveSections],
   );
-  const curGhostSig = useMemo(() => ghostSignatureOf(buildGhostedSpace(profiles, { dismissed: ghostSpaceDismissed })), [profiles, ghostSpaceDismissed]);
-  const ghostDirty = useMemo(() => {
-    if (ghostSpaceDismissed && liveGhostDef) return true;
-    return curGhostSig !== lastAppliedGhostSig && (Boolean(curGhostSig) || Boolean(lastAppliedGhostSig));
-  }, [ghostSpaceDismissed, liveGhostDef, curGhostSig, lastAppliedGhostSig]);
+  const curGhostSig = useMemo(() => {
+    if (holdingMode) {
+      return ghostSignatureOf(
+        buildGhostedSpace(profiles, {
+          includeUnimported: false,
+          existingSpaceId: liveGhostDef?.id,
+          existingExpiresAt: liveGhostDef?.ghosted_expires_at,
+        }),
+      );
+    }
+    return ghostSignatureOf(stagedNewGhostSpace);
+  }, [holdingMode, profiles, liveGhostDef, stagedNewGhostSpace]);
+  const ghostDirty = useMemo(
+    () => curGhostSig !== lastAppliedGhostSig && (Boolean(curGhostSig) || Boolean(lastAppliedGhostSig)),
+    [curGhostSig, lastAppliedGhostSig],
+  );
   const isDirty = railDirty || ghostDirty;
 
   const ghostCounts = useMemo(() => countGhosted(profiles), [profiles]);
@@ -228,19 +250,30 @@ export function ImportMigrate({
 
   const previewConfig = useMemo(() => {
     if (!baseConfig) return null;
-    const includeRest = isDirty && !ghostSpaceDismissed && !holdingMode;
-    const ghostForPreview = ghostSpaceDismissed
+    if (holdingMode) {
+      const ghostForPreview = buildGhostedSpace(profiles, {
+        includeUnimported: false,
+        existingSpaceId: liveGhostDef?.id,
+        existingExpiresAt: liveGhostDef?.ghosted_expires_at,
+      });
+      return mergeSandboxIntoConfig(baseConfig, sandboxSections, ghostForPreview, {
+        ghostMode: 'replace',
+        removeGhosted: !ghostForPreview,
+      });
+    }
+    const includeRest = isDirty && !skipImportAutoGhost;
+    const ghostForPreview = skipImportAutoGhost
       ? null
       : buildGhostedSpace(profiles, {
-          dismissed: ghostSpaceDismissed,
+          dismissed: false,
           includeUnimported: includeRest,
           existingSpaceId: liveGhostDef?.id,
-          existingExpiresAt: liveGhostDef?.ghosted_expires_at,
         });
     return mergeSandboxIntoConfig(baseConfig, sandboxSections, ghostForPreview, {
-      removeGhosted: ghostSpaceDismissed || (holdingMode && !ghostForPreview),
+      ghostMode: 'merge',
+      removeGhosted: false,
     });
-  }, [baseConfig, sandboxSections, profiles, isDirty, ghostSpaceDismissed, holdingMode, liveGhostDef]);
+  }, [baseConfig, sandboxSections, profiles, isDirty, skipImportAutoGhost, holdingMode, liveGhostDef]);
 
   const previewYamlText = useMemo(() => (previewConfig ? renderMergedConfigYaml(previewConfig) : ''), [previewConfig]);
 
@@ -250,7 +283,7 @@ export function ImportMigrate({
       activeSpaceId,
       profiles: structuredClone(profiles),
       stats: { ...stats },
-      ghostSpaceDismissed,
+      skipImportAutoGhost,
       holdingMode,
     };
     setUndoStack((prev) => [...prev.slice(-39), snap]);
@@ -264,7 +297,7 @@ export function ImportMigrate({
     setActiveSpaceId(snap.activeSpaceId);
     setProfiles(snap.profiles);
     setStats(snap.stats);
-    setGhostSpaceDismissed(snap.ghostSpaceDismissed);
+    setSkipImportAutoGhost(snap.skipImportAutoGhost);
     setHoldingMode(snap.holdingMode);
     setEditingSpaceId(null);
     setSelectedAppKeys(new Set());
@@ -309,7 +342,7 @@ export function ImportMigrate({
     setEditingSpaceId(null);
     setSelectedAppKeys(new Set());
     setHideGhosted(false);
-    setGhostSpaceDismissed(false);
+    setSkipImportAutoGhost(false);
     setUndoStack([]);
     setStats({ newSpaces: 0, importedApps: 0 });
     showToast('Sandbox reset back to your running Bulkhead layout.');
@@ -323,6 +356,8 @@ export function ImportMigrate({
     const list = found?.profiles ?? [];
     setRawSourceProfiles(list);
     setProfiles(hydrateProfiles(list));
+    setSkipImportAutoGhost(false);
+    setLastAppliedGhostSig('');
     setSelectedAppKeys(new Set());
     setExpandedTabs(new Set());
     setIncomingLabel(`Incoming from ${found?.label ?? kind}`);
@@ -345,6 +380,8 @@ export function ImportMigrate({
     setGhostViewOpen(false);
     setRawSourceProfiles(list);
     setProfiles(hydrateProfiles(list));
+    setSkipImportAutoGhost(false);
+    setLastAppliedGhostSig('');
     setSelectedAppKeys(new Set());
     setExpandedTabs(new Set());
     setIncomingLabel(label);
@@ -514,13 +551,23 @@ export function ImportMigrate({
     showToast('Restored all ghosted items.');
   };
 
-  const dismissGhostedSpaceInSandbox = (): void => {
+  const setSkipAutoGhostForThisImport = (skip: boolean): void => {
     pushUndo();
-    setGhostSpaceDismissed(true);
-    setGhostViewOpen(false);
-    const firstNormal = allSpaces(sandboxSections).find((s) => !s.isGhostedSpace);
-    if (firstNormal) setActiveSpaceId(firstNormal.id);
-    showToast('Dismissed 30-day Ghosted Space (ghosted items stay excluded from migration).');
+    setSkipImportAutoGhost(skip);
+    if (skip && !liveGhostDef) {
+      setGhostViewOpen(false);
+      const firstNormal = allSpaces(sandboxSections).find((s) => !s.isGhostedSpace);
+      if (firstNormal) setActiveSpaceId(firstNormal.id);
+    }
+    if (skip) {
+      showToast(
+        liveGhostDef
+          ? 'Auto-ghost skipped for this import (your existing Ghosted Space stays intact).'
+          : 'Skipped 30-day Ghosted Space for this import (ghosted items stay excluded from migration).',
+      );
+    } else {
+      showToast('Re-enabled 30-day auto-ghosting for this import.');
+    }
   };
 
   const deleteLiveGhostedNow = async (): Promise<void> => {
@@ -530,9 +577,13 @@ export function ImportMigrate({
         showToast(res.error || 'Could not delete Ghosted Space.');
         return;
       }
-      setGhostSpaceDismissed(true);
+      if (baseConfig) {
+        const cleaned = removeGhostedSpacesFromConfig(baseConfig).config;
+        setBaseConfig(cleaned);
+      }
       setGhostViewOpen(false);
       setHoldingMode(false);
+      setLastAppliedGhostSig('');
       // Remove ghosted space locally from sandboxSections as well
       setSandboxSections((prev) =>
         prev
@@ -543,7 +594,7 @@ export function ImportMigrate({
       if (firstNormal) setActiveSpaceId(firstNormal.id);
       showToast('Deleted Ghosted 30-day Space from Bulkhead.');
     } else {
-      dismissGhostedSpaceInSandbox();
+      setSkipAutoGhostForThisImport(true);
     }
   };
 
@@ -754,22 +805,29 @@ export function ImportMigrate({
     if (!baseConfig || !api || applying) return;
     setApplying(true);
     try {
-      // Automatically ghost un-imported profiles (kept fully constructed) & leftover items unless dismissed!
-      const autoRes = ghostSpaceDismissed || holdingMode
+      // Automatically ghost un-imported profiles (kept fully constructed) & leftover items unless skipped.
+      const autoRes = skipImportAutoGhost || holdingMode
         ? { profiles, autoProfs: 0, autoItems: 0 }
         : autoGhostUnimportedProfiles(profiles);
 
-      const ghostSp = ghostSpaceDismissed
-        ? null
-        : buildGhostedSpace(autoRes.profiles, {
+      const ghostSp = holdingMode
+        ? buildGhostedSpace(autoRes.profiles, {
             dismissed: false,
             includeUnimported: false,
             existingSpaceId: liveGhostDef?.id,
             existingExpiresAt: liveGhostDef?.ghosted_expires_at,
-          });
+          })
+        : skipImportAutoGhost
+          ? null
+          : buildGhostedSpace(autoRes.profiles, {
+              dismissed: false,
+              includeUnimported: false,
+              existingSpaceId: liveGhostDef?.id,
+            });
 
       const merged = mergeSandboxIntoConfig(baseConfig, sandboxSections, ghostSp, {
-        removeGhosted: ghostSpaceDismissed || (holdingMode && !ghostSp),
+        ghostMode: holdingMode ? 'replace' : 'merge',
+        removeGhosted: holdingMode && !ghostSp,
       });
 
       const res = await api.apply(merged);
@@ -785,15 +843,19 @@ export function ImportMigrate({
       setLastAppliedGhostSig(ghostSignatureOf(ghostSp));
       setUndoStack([]);
       setGhostViewOpen(false);
+      const committedGhost = merged.spaces.find(isGhostedSpaceDef) ?? null;
       const firstNormal = allSpaces(nextSb).find((s) => !s.isGhostedSpace);
-      if (activeSpaceId === (ghostSp?.id || 'sp-ghosted') && firstNormal) setActiveSpaceId(firstNormal.id);
+      if (activeSpaceId === (committedGhost?.id || ghostSp?.id || 'sp-ghosted') && firstNormal) {
+        setActiveSpaceId(firstNormal.id);
+      }
 
       const parts: string[] = [];
       if (stats.newSpaces) parts.push(`+${stats.newSpaces} Space${stats.newSpaces === 1 ? '' : 's'}`);
       if (stats.importedApps) parts.push(`+${stats.importedApps} App${stats.importedApps === 1 ? '' : 's'}`);
-      if (ghostSp) {
+      if (committedGhost) {
+        const heldCount = ghostedSpaceItemCount(committedGhost);
         parts.push(
-          `Ghosted Space holding ${ghostSp.itemCount} item${ghostSp.itemCount === 1 ? '' : 's'} for 30d${autoRes.autoItems ? ` (${autoRes.autoItems} auto-ghosted)` : ''}`,
+          `Ghosted Space holding ${heldCount} item${heldCount === 1 ? '' : 's'} for 30d${autoRes.autoItems ? ` (${autoRes.autoItems} auto-ghosted)` : ''}`,
         );
       }
       setStats({ newSpaces: 0, importedApps: 0 });
@@ -900,7 +962,7 @@ export function ImportMigrate({
         </span>
         <span class="im-chip-lbl">{item.name}</span>
         {item.placedIn ? <span class="im-chip-dest">→ {item.placedIn}</span> : null}
-        {!item.placedIn && (!rescue || !p.ghosted) ? (
+        {!item.placedIn && (!rescue || (!p.ghosted && !holdingMode)) ? (
           <button
             type="button"
             class="im-chip-ghost"
@@ -1336,20 +1398,6 @@ export function ImportMigrate({
                         </div>
                         {impCount > 0 && !sp.isGhostedSpace ? <span class="im-add-pill">+{impCount}</span> : null}
                         {sp.isNew && !isEditing ? <span class="im-add-pill">new</span> : null}
-                        {sp.isGhostedSpace ? (
-                          <button
-                            type="button"
-                            class="im-sp-del"
-                            data-k="im-sb-del-ghost"
-                            title="Delete Ghosted Space"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void deleteLiveGhostedNow();
-                            }}
-                          >
-                            ×
-                          </button>
-                        ) : null}
                       </div>
                     </div>
                   );
@@ -1414,10 +1462,10 @@ export function ImportMigrate({
                       type="button"
                       class="im-sp-del"
                       data-k="im-dismiss-ghost"
-                      title="Delete Ghosted Space"
+                      title="Skip Ghosted Space for this import"
                       onClick={(e) => {
                         e.stopPropagation();
-                        dismissGhostedSpaceInSandbox();
+                        setSkipAutoGhostForThisImport(true);
                       }}
                     >
                       ×
@@ -1470,6 +1518,21 @@ export function ImportMigrate({
                   </button>
                 </>
               ) : null}
+              {!ghostViewOpen && !holdingMode && (unimportedCounts.items > 0 || ghostCounts.total > 0 || skipImportAutoGhost) ? (
+                <button
+                  type="button"
+                  class={`im-mini-pill${skipImportAutoGhost ? ' active' : ''}`}
+                  data-k="im-skip-auto-ghost"
+                  title={
+                    liveGhostDef
+                      ? 'Skip adding un-imported items from this import to Ghosted (your existing Ghosted Space stays intact)'
+                      : 'Skip creating a Ghosted Space for this import'
+                  }
+                  onClick={() => setSkipAutoGhostForThisImport(!skipImportAutoGhost)}
+                >
+                  <span>{skipImportAutoGhost ? 'Auto-ghost skipped · Re-enable' : 'Skip auto-ghost'}</span>
+                </button>
+              ) : null}
               {!ghostViewOpen && ghostCounts.total > 0 ? (
                 <>
                   <button
@@ -1483,19 +1546,6 @@ export function ImportMigrate({
                       {ghostCounts.total} ghosted · {hideGhosted ? 'Show' : 'Hide'}
                     </span>
                   </button>
-                  {ghostSpaceDismissed ? (
-                    <button
-                      type="button"
-                      class="im-mini-pill"
-                      onClick={() => {
-                        pushUndo();
-                        setGhostSpaceDismissed(false);
-                        showToast('Restored 30-day Ghosted Space on the sandbox bar.');
-                      }}
-                    >
-                      + Ghosted Space
-                    </button>
-                  ) : null}
                   <button type="button" class="im-mini-pill" data-k="im-restore-all" onClick={unghostAll}>
                     Restore all
                   </button>
@@ -1644,10 +1694,13 @@ export function ImportMigrate({
                   <b>+{stats.importedApps}</b> app{stats.importedApps === 1 ? '' : 's'} ·{' '}
                 </>
               ) : null}
-              {!ghostSpaceDismissed && !holdingMode && (unimportedCounts.items > 0 || currentGhostSpace) ? (
+              {!skipImportAutoGhost && !holdingMode && (unimportedCounts.items > 0 || stagedNewGhostSpace) ? (
                 <>
-                  <b>{(currentGhostSpace?.itemCount ?? 0) + unimportedCounts.items}</b> un-imported auto-ghosted (30d) on Apply ·{' '}
+                  <b>{(stagedNewGhostSpace?.itemCount ?? 0) + unimportedCounts.items}</b> un-imported auto-ghosted (30d) on Apply ·{' '}
                 </>
+              ) : null}
+              {skipImportAutoGhost && !holdingMode ? (
+                <>auto-ghost skipped for this import{liveGhostDef ? ' (existing Ghosted Space kept)' : ''} · </>
               ) : null}
               <span class="im-ok">live Bulkhead untouched until Apply</span>
             </>

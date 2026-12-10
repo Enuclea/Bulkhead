@@ -1809,10 +1809,15 @@ export class Browser {
   private pruneExpiredGhosted(nowMs: number, reload = true): void {
     this.lastGhostPruneAt = nowMs;
     const pruned = pruneExpiredGhostedSpaces(this.config, nowMs);
-    if (!pruned.removedIds.length) return;
+    if (!pruned.removedIds.length && !pruned.removedGroupIds.length) return;
     this.deps.config.update(pruned.config);
     this.deps.config.flush?.();
-    this.log('import', `removed expired Ghosted holding space (${pruned.removedIds.join(', ')})`);
+    this.log(
+      'import',
+      pruned.removedIds.length
+        ? `removed expired Ghosted holding space (${pruned.removedIds.join(', ')})`
+        : `removed expired Ghosted holding group(s) (${pruned.removedGroupIds.join(', ')})`,
+    );
     if (reload) this.configChanged();
   }
 
