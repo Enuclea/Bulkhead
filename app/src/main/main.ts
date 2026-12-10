@@ -455,8 +455,9 @@ async function start(): Promise<void> {
     try {
       const backupFile = config.applyWithBackup(checked.config, 'pre-import');
       b.configChanged();
+      const revision = b.shellState().importMigrate?.revision ?? null;
       log('import', `applied Import & Migrate config (${checked.config.spaces.length} spaces)${backupFile ? `, backup ${path.basename(backupFile)}` : ''}`);
-      return { ok: true, backupFile };
+      return { ok: true, backupFile, revision };
     } catch (err) {
       return { ok: false, error: (err as Error).message };
     }
@@ -465,7 +466,8 @@ async function start(): Promise<void> {
     if (!fromShell(e)) return { ok: false, error: 'forbidden' };
     if (b.shellState().privacyLock) return { ok: false, error: 'Unlock Privacy Lock first.' };
     const removed = b.deleteGhostedSpace();
-    return { ok: true, removed };
+    const revision = b.shellState().importMigrate?.revision ?? null;
+    return { ok: true, removed, revision };
   });
   ipcMain.handle('import:copy-text', (e, text: unknown) => {
     if (!fromShell(e) || typeof text !== 'string') return false;

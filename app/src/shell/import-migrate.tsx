@@ -38,8 +38,8 @@ export type ImportMigrateApi = {
   load(): Promise<{ config?: Config; sources?: DetectedSource[]; error?: string }>;
   pickFile(): Promise<{ canceled: boolean; kind?: ImportSourceKind; label?: string; profiles?: ImportProfile[]; error?: string }>;
   parseDropped(name: string, bytes: Uint8Array): Promise<{ ok: boolean; kind?: ImportSourceKind; label?: string; profiles?: ImportProfile[]; error?: string }>;
-  apply(config: Config): Promise<{ ok: boolean; error?: string; backupFile?: string | null }>;
-  deleteGhosted(): Promise<{ ok: boolean; removed?: boolean; error?: string }>;
+  apply(config: Config): Promise<{ ok: boolean; error?: string; backupFile?: string | null; revision?: number | null }>;
+  deleteGhosted(): Promise<{ ok: boolean; removed?: boolean; error?: string; revision?: number | null }>;
   copyText(text: string): Promise<boolean>;
   exportYaml(yamlText: string): Promise<{ ok: boolean; canceled?: boolean; error?: string }>;
 };
@@ -84,6 +84,8 @@ export function ImportMigrate({
   onClose: () => void;
 }) {
   const [loading, setLoading] = useState(true);
+  const [reloading, setReloading] = useState(false);
+  const [loadedRevision, setLoadedRevision] = useState<number | null>(null);
   const [baseConfig, setBaseConfig] = useState<Config | null>(null);
   const [sources, setSources] = useState<DetectedSource[]>([]);
   const [activeSource, setActiveSource] = useState<ImportSourceKind>('wavebox');
@@ -115,6 +117,20 @@ export function ImportMigrate({
   const dragRef = useRef<DragPayload | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const applyingRef = useRef(false);
+  const loadedOnceRef = useRef(false);
+  const prevGhostedRef = useRef<boolean | null>(null);
+  const selfSyncedRevRef = useRef<number | null>(null);
+  const activeSourceRef = useRef<ImportSourceKind>('wavebox');
+  const activeSpaceIdRef = useRef('');
+  const editingSpaceIdRef = useRef<string | null>(null);
+  const isDirtyRef = useRef(false);
+  const holdingModeRef = useRef(false);
+
+  activeSourceRef.current = activeSource;
+  activeSpaceIdRef.current = activeSpaceId;
+  editingSpaceIdRef.current = editingSpaceId;
+  holdingModeRef.current = holdingMode;
 
   const showToast = (msg: string): void => {
     setToast(msg);
@@ -127,14 +143,25 @@ export function ImportMigrate({
     let alive = true;
     if (!api) {
       setLoading(false);
+      setReloading(false);
+      setLoadedRevision(view.revision);
       return;
     }
-    setLoading(true);
+    const isModeSwitch = !loadedOnceRef.current || prevGhostedRef.current !== view.ghosted;
+    if (!isModeSwitch && selfSyncedRevRef.current !== null && view.revision <= selfSyncedRevRef.current) {
+      setReloading(false);
+      setLoadedRevision(view.revision);
+      return;
+    }
+    if (isModeSwitch) setLoading(true);
+    else setReloading(true);
     void api.load().then((res) => {
       if (!alive) return;
-      setLoading(false);
+      if (isModeSwitch) setLoading(false);
+      else setReloading(false);
       if (!res?.config) {
         showToast(res?.error || 'Could not load Bulkhead config.');
+        setLoadedRevision(view.revision);
         return;
       }
       const cfg = res.config;
@@ -143,45 +170,89 @@ export function ImportMigrate({
       setSources(detected);
 
       const sb = configToSandboxSections(cfg);
-      setSandboxSections(sb);
-
       const liveGhostDef = cfg.spaces.find(isGhostedSpaceDef) ?? null;
       const firstNormal = allSpaces(sb).find((s) => !s.isGhostedSpace);
-      setActiveSpaceId(view.ghosted && liveGhostDef ? liveGhostDef.id : (firstNormal?.id || allSpaces(sb)[0]?.id || ''));
-
-      // Choose the best initial detected source tab.
       const preferred =
         detected.find((s) => s.kind === 'wavebox' && (s.profiles.length > 0 || s.available)) ??
         detected.find((s) => s.available && s.profiles.length > 0) ??
         detected[0];
-      const srcKind: ImportSourceKind = preferred?.kind ?? 'wavebox';
-      setActiveSource(srcKind);
-      const srcList = preferred?.profiles ?? [];
-      setRawSourceProfiles(srcList);
 
-      if (view.ghosted && liveGhostDef) {
-        const held = hydrateProfilesFromGhostedSpace(liveGhostDef);
-        setProfiles(held);
-        setHoldingMode(true);
-        setGhostViewOpen(true);
-        setIncomingLabel('Ghosted 30-day hold');
-        const gSp = buildGhostedSpace(held, {
-          existingSpaceId: liveGhostDef.id,
-          existingExpiresAt: liveGhostDef.ghosted_expires_at,
-        });
-        setLastAppliedGhostSig(ghostSignatureOf(gSp));
+      if (isModeSwitch) {
+        loadedOnceRef.current = true;
+        prevGhostedRef.current = view.ghosted;
+        selfSyncedRevRef.current = null;
+        setSandboxSections(sb);
+        setActiveSpaceId(view.ghosted && liveGhostDef ? liveGhostDef.id : (firstNormal?.id || allSpaces(sb)[0]?.id || ''));
+
+        // Choose the best initial detected source tab.
+        const srcKind: ImportSourceKind = preferred?.kind ?? 'wavebox';
+        activeSourceRef.current = srcKind;
+        setActiveSource(srcKind);
+        const srcList = preferred?.profiles ?? [];
+        setRawSourceProfiles(srcList);
+
+        if (view.ghosted && liveGhostDef) {
+          const held = hydrateProfilesFromGhostedSpace(liveGhostDef);
+          setProfiles(held);
+          setHoldingMode(true);
+          setGhostViewOpen(true);
+          setIncomingLabel('Ghosted 30-day hold');
+          const gSp = buildGhostedSpace(held, {
+            existingSpaceId: liveGhostDef.id,
+            existingExpiresAt: liveGhostDef.ghosted_expires_at,
+          });
+          setLastAppliedGhostSig(ghostSignatureOf(gSp));
+        } else {
+          setProfiles(hydrateProfiles(srcList));
+          setHoldingMode(false);
+          setGhostViewOpen(false);
+          setIncomingLabel(`Incoming from ${preferred?.label ?? 'Wavebox'}`);
+          setLastAppliedGhostSig('');
+        }
+        setSkipImportAutoGhost(false);
+        setSelectedAppKeys(new Set());
+        setExpandedTabs(new Set());
+        setUndoStack([]);
+        setStats({ newSpaces: 0, importedApps: 0 });
       } else {
-        setProfiles(hydrateProfiles(srcList));
-        setHoldingMode(false);
-        setGhostViewOpen(false);
-        setIncomingLabel(`Incoming from ${preferred?.label ?? 'Wavebox'}`);
-        setLastAppliedGhostSig('');
+        // Non-destructive revision reload while cover is already open: preserve activeSource
+        // and any in-progress rename or staged sandbox edits.
+        const preserved = detected.find((s) => s.kind === activeSourceRef.current) ?? preferred;
+        const preservedKind: ImportSourceKind = preserved?.kind ?? activeSourceRef.current;
+        if (preservedKind !== activeSourceRef.current) {
+          activeSourceRef.current = preservedKind;
+          setActiveSource(preservedKind);
+        }
+        const srcList = preserved?.profiles ?? [];
+        setRawSourceProfiles(srcList);
+
+        if (!editingSpaceIdRef.current && !isDirtyRef.current) {
+          setSandboxSections(sb);
+          if (view.ghosted && liveGhostDef) {
+            setActiveSpaceId(liveGhostDef.id);
+            const held = hydrateProfilesFromGhostedSpace(liveGhostDef);
+            setProfiles(held);
+            setHoldingMode(true);
+            setGhostViewOpen(true);
+            setIncomingLabel('Ghosted 30-day hold');
+            const gSp = buildGhostedSpace(held, {
+              existingSpaceId: liveGhostDef.id,
+              existingExpiresAt: liveGhostDef.ghosted_expires_at,
+            });
+            setLastAppliedGhostSig(ghostSignatureOf(gSp));
+          } else {
+            const curStillExists = activeSpaceIdRef.current && Boolean(findSpace(sb, activeSpaceIdRef.current));
+            if (!curStillExists) {
+              setActiveSpaceId(firstNormal?.id || allSpaces(sb)[0]?.id || '');
+            }
+            if (!holdingModeRef.current) {
+              setProfiles(hydrateProfiles(srcList));
+              setIncomingLabel(`Incoming from ${preserved?.label ?? preservedKind}`);
+            }
+          }
+        }
       }
-      setSkipImportAutoGhost(false);
-      setSelectedAppKeys(new Set());
-      setExpandedTabs(new Set());
-      setUndoStack([]);
-      setStats({ newSpaces: 0, importedApps: 0 });
+      setLoadedRevision(view.revision);
     });
     return () => {
       alive = false;
@@ -244,6 +315,7 @@ export function ImportMigrate({
     [curGhostSig, lastAppliedGhostSig],
   );
   const isDirty = railDirty || ghostDirty;
+  isDirtyRef.current = isDirty;
 
   const ghostCounts = useMemo(() => countGhosted(profiles), [profiles]);
   const unimportedCounts = useMemo(() => countUnimported(profiles), [profiles]);
@@ -349,8 +421,9 @@ export function ImportMigrate({
   };
 
   const switchSourceTab = (kind: ImportSourceKind): void => {
-    if (applying) return;
+    if (applyingRef.current || reloading) return;
     const found = sources.find((s) => s.kind === kind);
+    activeSourceRef.current = kind;
     setActiveSource(kind);
     setHoldingMode(false);
     setGhostViewOpen(false);
@@ -376,6 +449,7 @@ export function ImportMigrate({
       copy[idx] = { ...copy[idx]!, available: true, needsExportFile: false, profiles: list, detail: `${list.length} profile${list.length === 1 ? '' : 's'} loaded` };
       return copy;
     });
+    activeSourceRef.current = kind;
     setActiveSource(kind);
     setHoldingMode(false);
     setGhostViewOpen(false);
@@ -577,6 +651,10 @@ export function ImportMigrate({
       if (!res.ok) {
         showToast(res.error || 'Could not delete Ghosted Space.');
         return;
+      }
+      if (typeof res.revision === 'number') {
+        selfSyncedRevRef.current = res.revision;
+        setLoadedRevision(res.revision);
       }
       if (baseConfig) {
         const cleaned = removeGhostedSpacesFromConfig(baseConfig).config;
@@ -803,7 +881,8 @@ export function ImportMigrate({
   };
 
   const handleApply = async (): Promise<void> => {
-    if (!baseConfig || !api || applying) return;
+    if (!baseConfig || !api || applyingRef.current || reloading) return;
+    applyingRef.current = true;
     setApplying(true);
     try {
       // Automatically ghost un-imported profiles (kept fully constructed) & leftover items unless skipped.
@@ -837,6 +916,10 @@ export function ImportMigrate({
         return;
       }
 
+      if (typeof res.revision === 'number') {
+        selfSyncedRevRef.current = res.revision;
+        setLoadedRevision(res.revision);
+      }
       setBaseConfig(merged);
       const nextSb = configToSandboxSections(merged);
       setSandboxSections(nextSb);
@@ -862,6 +945,7 @@ export function ImportMigrate({
       setStats({ newSpaces: 0, importedApps: 0 });
       showToast(`Applied to Bulkhead${parts.length ? `: ${parts.join(' · ')}` : ''}. Backup saved to config/history/.`);
     } finally {
+      applyingRef.current = false;
       setApplying(false);
     }
   };
@@ -1070,7 +1154,14 @@ export function ImportMigrate({
 
   if (loading) {
     return (
-      <div class="im-wrap" data-k="import-migrate">
+      <div
+        class="im-wrap"
+        data-k="import-migrate"
+        data-rev={String(view.revision)}
+        data-loaded-rev={loadedRevision === null ? '' : String(loadedRevision)}
+        data-loading="1"
+        data-applying={applying ? '1' : '0'}
+      >
         <div class="empty">
           <h2>Import &amp; Migrate</h2>
           <p>Scanning local browsers (read-only)…</p>
@@ -1083,6 +1174,10 @@ export function ImportMigrate({
     <div
       class={`im-wrap${fileDragOver ? ' file-dragover' : ''}`}
       data-k="import-migrate"
+      data-rev={String(view.revision)}
+      data-loaded-rev={loadedRevision === null ? '' : String(loadedRevision)}
+      data-loading={reloading ? '1' : '0'}
+      data-applying={applying ? '1' : '0'}
       onDragOver={(e) => {
         if (e.dataTransfer?.types.includes('Files')) {
           e.preventDefault();
@@ -1226,7 +1321,7 @@ export function ImportMigrate({
               data-k={`im-src-${src.kind}`}
               aria-pressed={!ghostViewOpen && activeSource === src.kind}
               title={src.detail}
-              disabled={applying}
+              disabled={applying || reloading}
               onClick={() => switchSourceTab(src.kind)}
             >
               {src.available ? <span class="im-src-dot" /> : null}
@@ -1677,7 +1772,7 @@ export function ImportMigrate({
       {/* Safe Sandbox Footer */}
       <footer class="im-foot">
         <div class="im-foot-status" data-k="im-foot-status">
-          {!isDirty && !ghostCounts.total ? (
+          {!isDirty && !liveGhostDef && !ghostCounts.total ? (
             <>Sandbox matches your running Bulkhead. Drag profiles or apps onto the sandbox bar, or right-click to Ghost.</>
           ) : !isDirty && (liveGhostDef || ghostCounts.total > 0) ? (
             <>
@@ -1723,7 +1818,7 @@ export function ImportMigrate({
             class="btn primary"
             data-k="im-apply"
             data-applying={applying ? '1' : '0'}
-            disabled={!isDirty || applying}
+            disabled={!isDirty || applying || reloading}
             onClick={() => void handleApply()}
           >
             {applying ? 'Applying…' : 'Apply to Bulkhead'}

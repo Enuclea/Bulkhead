@@ -167,6 +167,18 @@ export async function importMigrateChecks({ site, App, check, waitFor, attempt }
     });
 
     // 3. Drop gzipped `.waveboxdata` file onto the stage
+    const waitSettled = (label) =>
+      app.seen(
+        `(() => {
+          const el = document.querySelector('[data-k="import-migrate"]');
+          const rev = el?.getAttribute('data-rev') ?? '';
+          const loaded = el?.getAttribute('data-loaded-rev') ?? '';
+          return Boolean(el && el.getAttribute('data-applying') === '0' && el.getAttribute('data-loading') === '0' && rev && loaded === rev);
+        })()`,
+        label,
+        8000,
+      );
+
     const wbB64 = env.wbExportBuf.toString('base64');
     const dropWavebox = async () => {
       await app.shell(`(() => {
@@ -250,7 +262,7 @@ export async function importMigrateChecks({ site, App, check, waitFor, attempt }
         const names = (await app.state()).shell.rail.flatMap((r) => (r.kind === 'separator' ? [] : r.spaces.map((s) => s.name)));
         return names.includes('AI Workspace') && names.includes('Ghosted');
       }, 8000, 'live rail hot-reload after Apply');
-      await app.seen('document.querySelector(\'[data-k="im-apply"]\')?.getAttribute("data-applying") === "0"', 'initial Apply IPC settled', 8000);
+      await waitSettled('initial Apply settled');
 
       // Inspect history backup & saved config on disk
       const historyDir = path.join(env.userData, 'config', 'history');
@@ -299,7 +311,7 @@ export async function importMigrateChecks({ site, App, check, waitFor, attempt }
         const names = (await app.state()).shell.rail.flatMap((r) => (r.kind === 'separator' ? [] : r.spaces.map((s) => s.name)));
         return names.includes('MSP Core') && names.includes('Ghosted');
       }, 8000, 'MSP Core rename applied with live Ghosted intact');
-      await app.seen('document.querySelector(\'[data-k="im-apply"]\')?.getAttribute("data-applying") === "0"', 'skip-auto-ghost Apply IPC settled', 8000);
+      await waitSettled('skip-auto-ghost Apply settled');
 
       const afterSkipYaml = parse(fs.readFileSync(env.configFile, 'utf8'));
       const ghostAfterSkip = afterSkipYaml.spaces.find((s) => Boolean(s.ghosted_expires_at));
@@ -320,7 +332,7 @@ export async function importMigrateChecks({ site, App, check, waitFor, attempt }
         const g = cfg.spaces.find((s) => Boolean(s.ghosted_expires_at));
         return (g?.app_groups ?? []).some((grp) => grp.name.includes('Chrome'));
       }, 8000, 'Chrome leftovers merged into Ghosted Space');
-      await app.seen('document.querySelector(\'[data-k="im-apply"]\')?.getAttribute("data-applying") === "0"', 'Chrome merge Apply IPC settled', 8000);
+      await waitSettled('Chrome merge Apply settled');
 
       const afterChromeYaml = parse(fs.readFileSync(env.configFile, 'utf8'));
       const ghostAfterChrome = afterChromeYaml.spaces.find((s) => Boolean(s.ghosted_expires_at));
@@ -338,7 +350,7 @@ export async function importMigrateChecks({ site, App, check, waitFor, attempt }
         const names = (await app.state()).shell.rail.flatMap((r) => (r.kind === 'separator' ? [] : r.spaces.map((s) => s.name)));
         return names.includes('MSP Portals');
       }, 8000, 'MSP Portals restored on live rail');
-      await app.seen('document.querySelector(\'[data-k="im-apply"]\')?.getAttribute("data-applying") === "0"', 'Safari repeated Apply IPC settled', 8000);
+      await waitSettled('Safari repeated Apply settled');
 
       const afterRepeatYaml = parse(fs.readFileSync(env.configFile, 'utf8'));
       const ghostAfterRepeat = afterRepeatYaml.spaces.find((s) => Boolean(s.ghosted_expires_at));
@@ -385,7 +397,7 @@ export async function importMigrateChecks({ site, App, check, waitFor, attempt }
         const names = (await app.state()).shell.rail.flatMap((r) => (r.kind === 'separator' ? [] : r.spaces.map((s) => s.name)));
         return names.includes('Rescued Client');
       }, 8000, 'rescued Space on live rail');
-      await app.seen('document.querySelector(\'[data-k="im-apply"]\')?.getAttribute("data-applying") === "0"', 'rescue Apply IPC settled', 8000);
+      await waitSettled('rescue Apply settled');
 
       // Re-open Ghosted Space and click Delete Space -> deletes only Bulkhead's holding Space
       await app.click(`space-${ghostId}`);
