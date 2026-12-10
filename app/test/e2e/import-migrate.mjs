@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { parse } from 'yaml';
+import { parse, stringify } from 'yaml';
 
 function shaFile(file) {
   return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -402,11 +402,121 @@ export async function importMigrateChecks({ site, App, check, waitFor, attempt }
       // Re-open Ghosted Space and click Delete Space -> deletes only Bulkhead's holding Space
       await app.click(`space-${ghostId}`);
       await app.seen('Boolean(document.querySelector(\'[data-k="im-banner-del-ghost"]\'))', 'Delete Space button in hold banner', 5000);
+      const revBeforeDelete = Number(await app.shell('document.querySelector(\'[data-k="import-migrate"]\')?.getAttribute("data-rev") ?? "0"'));
       await app.click('im-banner-del-ghost');
       await waitFor(async () => {
         const spaces = (await app.state()).shell.rail.flatMap((r) => (r.kind === 'separator' ? [] : r.spaces));
         return !spaces.some((s) => Boolean(s.ghostedExpiresAt));
       }, 8000, 'Ghosted Space deleted from live rail');
+      await app.seen(
+        `(() => {
+          const el = document.querySelector('[data-k="import-migrate"]');
+          const rev = Number(el?.getAttribute('data-rev') ?? '0');
+          const loaded = Number(el?.getAttribute('data-loaded-rev') ?? '0');
+          return rev > ${revBeforeDelete} && loaded === rev && el?.getAttribute('data-loading') === '0' && el?.getAttribute('data-applying') === '0';
+        })()`,
+        'post-delete normal view settled',
+        8000,
+      );
+
+      // 6b. R1 Regression (C3/C4 + dirty rebase): external config edits on disk during an open
+      // rename or staged edit must preserve disk renames/deletes on Apply and keep activeSource.
+      await app.click('im-src-safari');
+      await app.seen('document.querySelector(\'[data-k="im-incoming-scroll"]\')?.textContent?.includes("Homebrew")', 'Safari loaded before external edit', 5000);
+      const revBeforeExt1 = Number(await app.shell('document.querySelector(\'[data-k="import-migrate"]\')?.getAttribute("data-rev") ?? "0"'));
+      await app.shell(`document.querySelector('[data-k="im-space-sp-msp"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+      await app.seen('Boolean(document.querySelector(\'[data-k="im-rename-input"]\'))', 'rename input open on sp-msp before external edit', 4000);
+
+      // External edit #1 while rename input is open: rename sp-enuclea -> Enuclea Ext, delete Rescued Client
+      const diskCfg1 = parse(fs.readFileSync(env.configFile, 'utf8'));
+      const rescuedId = diskCfg1.spaces.find((s) => s.name === 'Rescued Client')?.id;
+      diskCfg1.spaces.find((s) => s.id === 'sp-enuclea').name = 'Enuclea Ext';
+      diskCfg1.spaces = diskCfg1.spaces.filter((s) => s.id !== rescuedId);
+      diskCfg1.rail = diskCfg1.rail.map((e) => (e.group ? { ...e, spaces: e.spaces.filter((id) => id !== rescuedId) } : e));
+      fs.writeFileSync(env.configFile, stringify(diskCfg1), 'utf8');
+
+      await waitFor(async () => {
+        const names = (await app.state()).shell.rail.flatMap((r) => (r.kind === 'separator' ? [] : r.spaces.map((s) => s.name)));
+        return names.includes('Enuclea Ext') && !names.includes('Rescued Client');
+      }, 8000, 'external edit #1 picked up by config watcher');
+      await app.seen(
+        `(() => {
+          const el = document.querySelector('[data-k="import-migrate"]');
+          const rev = Number(el?.getAttribute('data-rev') ?? '0');
+          const loaded = Number(el?.getAttribute('data-loaded-rev') ?? '0');
+          return rev > ${revBeforeExt1} && loaded === rev && el?.getAttribute('data-loading') === '0';
+        })()`,
+        'external edit #1 settled while rename open',
+        8000,
+      );
+      const ext1SafariKept = await app.shell('document.querySelector(\'[data-k="im-src-safari"]\')?.getAttribute("aria-pressed") === "true"');
+      const ext1RenameKept = await app.shell('Boolean(document.querySelector(\'[data-k="im-rename-input"]\'))');
+      const ext1SandboxText = await app.shell('document.querySelector(\'[data-k="im-sandbox-rail"]\')?.textContent ?? ""');
+
+      await app.type('im-rename-input', 'MSP Renamed');
+      await app.seen('!document.querySelector(\'[data-k="im-rename-input"]\') && document.querySelector(\'[data-k="im-sandbox-rail"]\')?.textContent?.includes("MSP Renamed")', 'sp-msp committed to MSP Renamed', 4000);
+      await app.click('im-apply');
+      await waitFor(async () => {
+        const names = (await app.state()).shell.rail.flatMap((r) => (r.kind === 'separator' ? [] : r.spaces.map((s) => s.name)));
+        return names.includes('MSP Renamed');
+      }, 8000, 'MSP Renamed applied');
+      await waitSettled('post-ext1 Apply settled');
+      const afterExt1Yaml = parse(fs.readFileSync(env.configFile, 'utf8'));
+      const ext1EnucleaName = afterExt1Yaml.spaces.find((s) => s.id === 'sp-enuclea')?.name;
+      const ext1RescuedResurrected = afterExt1Yaml.spaces.some((s) => s.id === rescuedId || s.name === 'Rescued Client');
+
+      // External edit #2 while sandbox is ALREADY dirty (staged rename on sp-msp not yet applied)
+      await app.shell(`document.querySelector('[data-k="im-space-sp-msp"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+      await app.seen('Boolean(document.querySelector(\'[data-k="im-rename-input"]\'))', 'rename input open for dirty rebase test', 4000);
+      await app.type('im-rename-input', 'MSP Staged');
+      await app.seen('!document.querySelector(\'[data-k="im-rename-input"]\') && document.querySelector(\'[data-k="im-sandbox-rail"]\')?.textContent?.includes("MSP Staged")', 'sp-msp staged as MSP Staged', 4000);
+
+      const revBeforeExt2 = Number(await app.shell('document.querySelector(\'[data-k="import-migrate"]\')?.getAttribute("data-rev") ?? "0"'));
+      const diskCfg2 = parse(fs.readFileSync(env.configFile, 'utf8'));
+      const aiSpaceId = diskCfg2.spaces.find((s) => s.name === 'AI Workspace')?.id;
+      diskCfg2.spaces.find((s) => s.id === 'sp-enuclea').name = 'Enuclea Disk2';
+      diskCfg2.spaces = diskCfg2.spaces.filter((s) => s.id !== aiSpaceId);
+      diskCfg2.rail = diskCfg2.rail.map((e) => (e.group ? { ...e, spaces: e.spaces.filter((id) => id !== aiSpaceId) } : e));
+      fs.writeFileSync(env.configFile, stringify(diskCfg2), 'utf8');
+
+      await waitFor(async () => {
+        const names = (await app.state()).shell.rail.flatMap((r) => (r.kind === 'separator' ? [] : r.spaces.map((s) => s.name)));
+        return names.includes('Enuclea Disk2') && !names.includes('AI Workspace');
+      }, 8000, 'external edit #2 picked up by config watcher');
+      await app.seen(
+        `(() => {
+          const el = document.querySelector('[data-k="import-migrate"]');
+          const rev = Number(el?.getAttribute('data-rev') ?? '0');
+          const loaded = Number(el?.getAttribute('data-loaded-rev') ?? '0');
+          return rev > ${revBeforeExt2} && loaded === rev && el?.getAttribute('data-loading') === '0';
+        })()`,
+        'external edit #2 settled while dirty',
+        8000,
+      );
+      await app.click('im-apply');
+      await waitFor(async () => {
+        const names = (await app.state()).shell.rail.flatMap((r) => (r.kind === 'separator' ? [] : r.spaces.map((s) => s.name)));
+        return names.includes('MSP Staged') && names.includes('Enuclea Disk2');
+      }, 8000, 'dirty rebase Apply settled on live rail');
+      await waitSettled('post-ext2 Apply settled');
+      const afterExt2Yaml = parse(fs.readFileSync(env.configFile, 'utf8'));
+      const ext2EnucleaName = afterExt2Yaml.spaces.find((s) => s.id === 'sp-enuclea')?.name;
+      const ext2MspName = afterExt2Yaml.spaces.find((s) => s.id === 'sp-msp')?.name;
+      const ext2AiResurrected = afterExt2Yaml.spaces.some((s) => s.id === aiSpaceId || s.name === 'AI Workspace');
+
+      check(
+        'Import & Migrate (R1): external config renames/deletes during open rename or staged edits survive Apply without resurrection and preserve activeSource',
+        ext1SafariKept &&
+          ext1RenameKept &&
+          ext1SandboxText.includes('Enuclea Ext') &&
+          !ext1SandboxText.includes('Rescued Client') &&
+          ext1EnucleaName === 'Enuclea Ext' &&
+          !ext1RescuedResurrected &&
+          ext2EnucleaName === 'Enuclea Disk2' &&
+          ext2MspName === 'MSP Staged' &&
+          !ext2AiResurrected,
+        { ext1SafariKept, ext1RenameKept, ext1EnucleaName, ext1RescuedResurrected, ext2EnucleaName, ext2MspName, ext2AiResurrected },
+      );
 
       // Theme check (Slate, Graphite, Paper) while stage open
       const themesSeen = [];

@@ -22,6 +22,7 @@ import {
   isGhostedSpaceDef,
   mergeSandboxIntoConfig,
   normUrl,
+  rebaseSandboxSections,
   removeGhostedSpacesFromConfig,
   renderMergedConfigYaml,
   slugId,
@@ -126,11 +127,17 @@ export function ImportMigrate({
   const editingSpaceIdRef = useRef<string | null>(null);
   const isDirtyRef = useRef(false);
   const holdingModeRef = useRef(false);
+  const baseConfigRef = useRef<Config | null>(null);
+  const sandboxSectionsRef = useRef<SandboxSection[]>([]);
+  const profilesRef = useRef<HydratedImportProfile[]>([]);
 
   activeSourceRef.current = activeSource;
   activeSpaceIdRef.current = activeSpaceId;
   editingSpaceIdRef.current = editingSpaceId;
   holdingModeRef.current = holdingMode;
+  baseConfigRef.current = baseConfig;
+  sandboxSectionsRef.current = sandboxSections;
+  profilesRef.current = profiles;
 
   const showToast = (msg: string): void => {
     setToast(msg);
@@ -216,7 +223,8 @@ export function ImportMigrate({
         setStats({ newSpaces: 0, importedApps: 0 });
       } else {
         // Non-destructive revision reload while cover is already open: preserve activeSource
-        // and any in-progress rename or staged sandbox edits.
+        // and any open rename input, while always syncing the sandbox to the new on-disk config
+        // (rebasing staged edits when dirty so disk renames/deletes are never silently undone).
         const preserved = detected.find((s) => s.kind === activeSourceRef.current) ?? preferred;
         const preservedKind: ImportSourceKind = preserved?.kind ?? activeSourceRef.current;
         if (preservedKind !== activeSourceRef.current) {
@@ -226,8 +234,11 @@ export function ImportMigrate({
         const srcList = preserved?.profiles ?? [];
         setRawSourceProfiles(srcList);
 
-        if (!editingSpaceIdRef.current && !isDirtyRef.current) {
+        if (!isDirtyRef.current) {
           setSandboxSections(sb);
+          if (editingSpaceIdRef.current && !findSpace(sb, editingSpaceIdRef.current)) {
+            setEditingSpaceId(null);
+          }
           if (view.ghosted && liveGhostDef) {
             setActiveSpaceId(liveGhostDef.id);
             const held = hydrateProfilesFromGhostedSpace(liveGhostDef);
@@ -249,6 +260,22 @@ export function ImportMigrate({
               setProfiles(hydrateProfiles(srcList));
               setIncomingLabel(`Incoming from ${preserved?.label ?? preservedKind}`);
             }
+          }
+        } else {
+          const rebased = rebaseSandboxSections(baseConfigRef.current, cfg, sandboxSectionsRef.current, profilesRef.current);
+          setSandboxSections(rebased.sections);
+          setProfiles(rebased.profiles);
+          setUndoStack([]);
+          if (editingSpaceIdRef.current && !findSpace(rebased.sections, editingSpaceIdRef.current)) {
+            setEditingSpaceId(null);
+          }
+          const curStillExists = activeSpaceIdRef.current && Boolean(findSpace(rebased.sections, activeSpaceIdRef.current));
+          if (!curStillExists) {
+            const firstRebased = allSpaces(rebased.sections).find((s) => !s.isGhostedSpace);
+            setActiveSpaceId(firstRebased?.id || allSpaces(rebased.sections)[0]?.id || '');
+          }
+          if (rebased.droppedSpaces.length > 0 || Object.keys(rebased.renamedByDisk).length > 0) {
+            showToast('Config updated on disk; sandbox rebased to match.');
           }
         }
       }
@@ -652,7 +679,7 @@ export function ImportMigrate({
         showToast(res.error || 'Could not delete Ghosted Space.');
         return;
       }
-      if (typeof res.revision === 'number') {
+      if (!view.ghosted && typeof res.revision === 'number') {
         selfSyncedRevRef.current = res.revision;
         setLoadedRevision(res.revision);
       }
@@ -916,7 +943,8 @@ export function ImportMigrate({
         return;
       }
 
-      if (typeof res.revision === 'number') {
+      const willFlipGhostedMode = view.ghosted && !merged.spaces.some(isGhostedSpaceDef);
+      if (!willFlipGhostedMode && typeof res.revision === 'number') {
         selfSyncedRevRef.current = res.revision;
         setLoadedRevision(res.revision);
       }

@@ -1225,8 +1225,8 @@ export function mergeSandboxIntoConfig(
           }
         }
         nextSpaces.push(updated);
-      } else {
-        // Newly promoted Space!
+      } else if (sbSp.isNew) {
+        // Newly promoted Space! (Non-new spaces missing from baseConfig were deleted on disk and must never be resurrected.)
         const newSpaceId = slugId('sp', sbSp.name, usedIds);
         const looseApps: AppDef[] = [];
         const seenUrls = new Set<string>();
@@ -1549,6 +1549,158 @@ function toYamlLines(value: unknown, indent = 0): string[] {
     return lines;
   }
   return [`${pad}${yamlScalar(value)}`];
+}
+
+export type RebaseSandboxResult = {
+  sections: SandboxSection[];
+  profiles: HydratedImportProfile[];
+  droppedSpaces: string[];
+  renamedByDisk: Record<string, string>;
+};
+
+// Rebases staged sandbox edits (renames on untouched Spaces, staged Imported apps, and newly
+// promoted Spaces) onto a fresh on-disk Config. Follows store.ts's "an edit on disk wins" rule:
+// - Spaces renamed on disk take the disk name (even if also renamed in the sandbox).
+// - Spaces deleted on disk are removed (never resurrected) and any chips placed into them are unplaced.
+// - Staged edits on Spaces untouched on disk (renames, Imported apps) and newly promoted Spaces survive.
+export function rebaseSandboxSections(
+  prevBase: Config | null,
+  nextBase: Config,
+  currentSandbox: readonly SandboxSection[],
+  currentProfiles: readonly HydratedImportProfile[] = [],
+): RebaseSandboxResult {
+  const freshSections = configToSandboxSections(nextBase);
+  const nextProfiles = structuredClone(currentProfiles) as HydratedImportProfile[];
+  const droppedSpaces: string[] = [];
+  const renamedByDisk: Record<string, string> = {};
+
+  if (!prevBase) {
+    return { sections: freshSections, profiles: nextProfiles, droppedSpaces, renamedByDisk };
+  }
+
+  const prevSections = configToSandboxSections(prevBase);
+  const prevSpacesById = new Map<string, SandboxSpace>();
+  for (const sec of prevSections) {
+    for (const sp of sec.spaces) prevSpacesById.set(sp.id, sp);
+  }
+
+  const curSpacesById = new Map<string, SandboxSpace>();
+  for (const sec of currentSandbox) {
+    for (const sp of sec.spaces) curSpacesById.set(sp.id, sp);
+  }
+
+  const freshIds = new Set<string>();
+  const usedIds = new Set<string>();
+  for (const sec of freshSections) {
+    for (const sp of sec.spaces) {
+      freshIds.add(sp.id);
+      usedIds.add(sp.id.toLowerCase());
+    }
+  }
+
+  // Track spaces deleted on disk so any chips placed into them are returned to incoming.
+  const deletedSpaceNames = new Set<string>();
+  for (const [id, prevSp] of prevSpacesById) {
+    if (prevSp.isGhostedSpace) continue;
+    if (!freshIds.has(id)) {
+      droppedSpaces.push(id);
+      deletedSpaceNames.add(prevSp.name);
+      const curSp = curSpacesById.get(id);
+      if (curSp && curSp.name !== prevSp.name) deletedSpaceNames.add(curSp.name);
+    }
+  }
+
+  // Re-apply staged renames (when disk did not rename the same Space) and staged Imported apps.
+  for (const sec of freshSections) {
+    for (const freshSp of sec.spaces) {
+      if (freshSp.isGhostedSpace) continue;
+      const prevSp = prevSpacesById.get(freshSp.id);
+      const curSp = curSpacesById.get(freshSp.id);
+      if (!curSp) continue;
+
+      if (prevSp) {
+        const diskRenamed = freshSp.name !== prevSp.name;
+        const userRenamed = curSp.name !== prevSp.name;
+        if (diskRenamed) {
+          renamedByDisk[freshSp.id] = freshSp.name;
+          // Update any profile chip badges referencing the old/staged name to the winning disk name.
+          for (const p of nextProfiles) {
+            for (const a of p.apps) if (a.placedIn === prevSp.name || a.placedIn === curSp.name) a.placedIn = freshSp.name;
+            for (const t of p.tabs) if (t.placedIn === prevSp.name || t.placedIn === curSp.name) t.placedIn = freshSp.name;
+          }
+        } else if (userRenamed) {
+          freshSp.name = curSp.name;
+        }
+      }
+
+      const curImported = curSp.appGroups.find((g) => g.name === IMPORTED_GROUP_NAME && !g.locked);
+      const stagedApps = (curImported?.apps ?? []).filter((a) => a.imported);
+      if (stagedApps.length) {
+        const existingUrls = new Set<string>();
+        for (const a of freshSp.existingApps) existingUrls.add(normUrl(a.url));
+        for (const g of freshSp.appGroups) for (const a of g.apps) existingUrls.add(normUrl(a.url));
+        const toCarry = stagedApps.filter((a) => {
+          const nu = normUrl(a.url);
+          if (existingUrls.has(nu)) return false;
+          existingUrls.add(nu);
+          return true;
+        });
+        if (toCarry.length) {
+          let targetGrp = freshSp.appGroups.find((g) => g.name === IMPORTED_GROUP_NAME);
+          if (!targetGrp) {
+            targetGrp = { id: `grp-imported-${freshSp.id}`, name: IMPORTED_GROUP_NAME, locked: false, apps: [] };
+            freshSp.appGroups.push(targetGrp);
+          }
+          targetGrp.apps.push(...toCarry.map((a) => structuredClone(a)));
+        }
+      }
+    }
+  }
+
+  // Re-insert newly promoted Spaces (`isNew: true`) in their matching section and relative position.
+  const nonHoldFresh = freshSections.filter((s) => !(s.spaces.length && s.spaces.every((sp) => sp.isGhostedSpace)));
+  const fallbackSec = nonHoldFresh[nonHoldFresh.length - 1] ?? freshSections[0];
+  for (const curSec of currentSandbox) {
+    const nonGhost = curSec.spaces.filter((sp) => !sp.isGhostedSpace);
+    for (let idx = 0; idx < nonGhost.length; idx++) {
+      const curSp = nonGhost[idx]!;
+      if (!curSp.isNew) continue;
+      const cloned = structuredClone(curSp);
+      if (usedIds.has(cloned.id.toLowerCase())) {
+        const oldId = cloned.id;
+        cloned.id = slugId('sp', cloned.name, usedIds);
+        for (const p of nextProfiles) {
+          if (p.promotedToSpaceId === oldId) p.promotedToSpaceId = cloned.id;
+        }
+      } else {
+        usedIds.add(cloned.id.toLowerCase());
+      }
+      const targetSec =
+        (curSec.groupId ? freshSections.find((s) => s.groupId === curSec.groupId) : null) ??
+        freshSections.find((s) => !s.groupId && s.section === curSec.section) ??
+        fallbackSec;
+      if (!targetSec) continue;
+      let insertAt = targetSec.spaces.length;
+      for (let k = idx + 1; k < nonGhost.length; k++) {
+        const anchorIdx = targetSec.spaces.findIndex((sp) => sp.id === nonGhost[k]!.id);
+        if (anchorIdx >= 0) {
+          insertAt = anchorIdx;
+          break;
+        }
+      }
+      targetSec.spaces.splice(insertAt, 0, cloned);
+    }
+  }
+
+  // Clear `placedIn` on chips that were dropped into a Space that was deleted on disk.
+  if (deletedSpaceNames.size) {
+    for (const p of nextProfiles) {
+      for (const a of p.apps) if (a.placedIn && deletedSpaceNames.has(a.placedIn)) a.placedIn = null;
+      for (const t of p.tabs) if (t.placedIn && deletedSpaceNames.has(t.placedIn)) t.placedIn = null;
+    }
+  }
+
+  return { sections: freshSections, profiles: nextProfiles, droppedSpaces, renamedByDisk };
 }
 
 export function renderMergedConfigYaml(config: Config): string {

@@ -31,6 +31,7 @@ import {
   parseWaveboxData,
   parseWaveboxPreferences,
   pruneExpiredGhostedSpaces,
+  rebaseSandboxSections,
   removeGhostedSpacesFromConfig,
   renderMergedConfigYaml,
 } from '../../src/core/import-migrate.ts';
@@ -1061,4 +1062,98 @@ test('L2: pruneExpiredGhostedSpaces writes back survivingLoose and is idempotent
 
   const looseSecondPass = pruneExpiredGhostedSpaces(loosePruned.config, tickMs);
   assert.equal(looseSecondPass.changed, false);
+});
+
+test('R1: rebaseSandboxSections honors disk renames/deletes while keeping untouched staged edits, and mergeSandboxIntoConfig never resurrects deleted Spaces', () => {
+  const prevBase = makeBaseConfig();
+  const sandbox = configToSandboxSections(prevBase);
+  const profiles = hydrateProfiles([
+    {
+      srcId: 'p-ext',
+      name: 'Ext Profile',
+      color: '#50b584',
+      apps: [
+        { id: 'a-keep', name: 'Keep App', url: 'https://keep.example.com/', sites: [], isTab: false },
+        { id: 'a-drop', name: 'Drop App', url: 'https://drop.example.com/', sites: [], isTab: false },
+      ],
+      tabs: [],
+    },
+  ]);
+
+  // Stage edits in sandbox:
+  // 1) Rename sp-msp -> "MSP Staged"
+  // 2) Rename sp-enuclea -> "Enuclea Local" (disk will ALSO rename sp-enuclea -> disk must win)
+  // 3) Drop Keep App into sp-msp Imported group, Drop App into sp-alpha Imported group
+  // 4) Promote a brand new Space (isNew: true)
+  const workSec = sandbox.find((s) => s.groupId === 'grp-work')!;
+  const msp = workSec.spaces.find((s) => s.id === 'sp-msp')!;
+  const enuclea = workSec.spaces.find((s) => s.id === 'sp-enuclea')!;
+  const clientsSec = sandbox.find((s) => s.groupId === 'grp-clients')!;
+  const alpha = clientsSec.spaces.find((s) => s.id === 'sp-alpha')!;
+
+  msp.name = 'MSP Staged';
+  enuclea.name = 'Enuclea Local';
+  msp.appGroups.push({
+    id: 'grp-imported-sp-msp',
+    name: IMPORTED_GROUP_NAME,
+    locked: false,
+    apps: [{ id: 'app-keep', name: 'Keep App', url: 'https://keep.example.com/', mode: 'follow', srcId: 'p-ext', srcItemId: 'a-keep', imported: true }],
+  });
+  alpha.appGroups.push({
+    id: 'grp-imported-sp-alpha',
+    name: IMPORTED_GROUP_NAME,
+    locked: false,
+    apps: [{ id: 'app-drop', name: 'Drop App', url: 'https://drop.example.com/', mode: 'follow', srcId: 'p-ext', srcItemId: 'a-drop', imported: true }],
+  });
+  workSec.spaces.push({
+    id: 'sp-promoted-new',
+    name: 'Promoted Lab',
+    color: '#e59a4a',
+    isNew: true,
+    existingApps: [{ id: 'app-lab', name: 'Lab UI', url: 'https://lab.example.com/', mode: 'follow', imported: true }],
+    appGroups: [],
+  });
+  profiles[0]!.apps[0]!.placedIn = 'MSP Staged';
+  profiles[0]!.apps[1]!.placedIn = 'Alpha Corp';
+
+  // Simulate outside edit on disk:
+  // - Rename sp-enuclea -> "Enuclea Disk Wins"
+  // - Delete sp-alpha completely from spaces & rail
+  const nextBase = structuredClone(prevBase);
+  nextBase.spaces.find((s) => s.id === 'sp-enuclea')!.name = 'Enuclea Disk Wins';
+  nextBase.spaces = nextBase.spaces.filter((s) => s.id !== 'sp-alpha');
+  nextBase.rail = nextBase.rail
+    .map((e) => (typeof e === 'object' && 'spaces' in e ? { ...e, spaces: e.spaces.filter((id) => id !== 'sp-alpha') } : e))
+    .filter((e) => !(typeof e === 'object' && 'spaces' in e) || e.spaces.length > 0);
+
+  // Even if an unrebased stale sandbox were passed directly to mergeSandboxIntoConfig,
+  // non-isNew deleted sp-alpha must NEVER be resurrected.
+  const directMerge = mergeSandboxIntoConfig(nextBase, sandbox, null);
+  assert.equal(directMerge.spaces.some((s) => s.id === 'sp-alpha' || s.name === 'Alpha Corp'), false);
+
+  // Rebase staged edits onto nextBase.
+  const rebased = rebaseSandboxSections(prevBase, nextBase, sandbox, profiles);
+  assert.deepEqual(rebased.droppedSpaces, ['sp-alpha']);
+  assert.deepEqual(rebased.renamedByDisk, { 'sp-enuclea': 'Enuclea Disk Wins' });
+
+  const allRebased = rebased.sections.flatMap((s) => s.spaces);
+  assert.equal(allRebased.find((s) => s.id === 'sp-enuclea')?.name, 'Enuclea Disk Wins');
+  assert.equal(allRebased.find((s) => s.id === 'sp-msp')?.name, 'MSP Staged');
+  assert.equal(allRebased.some((s) => s.id === 'sp-alpha'), false);
+  assert.equal(allRebased.find((s) => s.id === 'sp-promoted-new')?.isNew, true);
+  assert.equal(
+    allRebased.find((s) => s.id === 'sp-msp')?.appGroups.find((g) => g.name === IMPORTED_GROUP_NAME)?.apps.some((a) => a.name === 'Keep App'),
+    true,
+  );
+  // Chip placed in deleted sp-alpha is unplaced; chip in surviving sp-msp stays placed.
+  assert.equal(rebased.profiles[0]!.apps[0]!.placedIn, 'MSP Staged');
+  assert.equal(rebased.profiles[0]!.apps[1]!.placedIn, null);
+
+  // Merge rebased sandbox onto nextBase and verify full schema validity & data integrity.
+  const merged = mergeSandboxIntoConfig(nextBase, rebased.sections, null);
+  assert.deepEqual(validateConfig(merged).issues.filter((i) => i.level === 'error'), []);
+  assert.equal(merged.spaces.find((s) => s.id === 'sp-enuclea')?.name, 'Enuclea Disk Wins');
+  assert.equal(merged.spaces.find((s) => s.id === 'sp-msp')?.name, 'MSP Staged');
+  assert.equal(merged.spaces.some((s) => s.id === 'sp-alpha' || s.name === 'Alpha Corp'), false);
+  assert.equal(merged.spaces.some((s) => s.name === 'Promoted Lab'), true);
 });
