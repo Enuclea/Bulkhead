@@ -548,6 +548,8 @@ export type Command =
   | { type: 'open-app'; id: string }
   | { type: 'new-tab'; url?: string }
   | { type: 'close-item'; id?: string }
+  | { type: 'close-tabs-right'; id: string }
+  | { type: 'close-all-tabs'; id?: string; space?: string }
   | { type: 'navigate'; input: string }
   | { type: 'back' }
   | { type: 'forward' }
@@ -743,6 +745,8 @@ const SPEC: Record<Command['type'], Record<string, Field>> = {
   'open-app': { id: 'string' },
   'new-tab': { url: 'string?' },
   'close-item': { id: 'string?' },
+  'close-tabs-right': { id: 'string' },
+  'close-all-tabs': { id: 'string?', space: 'string?' },
   navigate: { input: 'string' },
   back: {},
   forward: {},

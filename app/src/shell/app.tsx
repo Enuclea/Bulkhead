@@ -24,6 +24,8 @@ import { GHOST_SVG, ImportMigrate, type ImportMigrateApi } from './import-migrat
 type Api = {
   onState(fn: (state: ShellState) => void): void;
   onEdit(fn: (kind: string, id: string | null) => void): void;
+  onOverlayLimits?(fn: (limits: { maxWidth: number; maxHeight: number }) => void): void;
+  overlaySize?(size: { width: number; height: number }): void;
   ready(): void;
   send(command: Command): void;
   menu(kind: string, id: string | null, at: { x: number; y: number }): void;
@@ -32,6 +34,7 @@ type Api = {
 
 const api = (window as unknown as { bulkhead: Api }).bulkhead;
 const state = signal<ShellState | null>(null);
+const overlayLimits = signal<{ maxWidth: number; maxHeight: number }>({ maxWidth: 468, maxHeight: 520 });
 // What's being renamed or created in place: a space, a group or an app.
 const editing = signal<{ kind: string; id: string | null } | null>(null);
 const typing = signal<string | null>(null); // the address bar's text while it has the cursor
@@ -2719,27 +2722,29 @@ function AgentLine({ s }: { s: ShellState }) {
   );
 }
 
-// Compact site-fence allow prompts anchored directly underneath the agent line, visible in
-// every space. Shows Remember ONLY for promoted Apps (p.canRemember); never for generic tabs.
+// Floating site-fence allow prompts rendered inside the native topmost overlay view.
+// Shows Remember ONLY for promoted Apps (p.canRemember); never for generic tabs.
 function SitePrompts({ s }: { s: ShellState }) {
   if (!s.sitePrompts.length) return null;
   return (
-    <div class="sprompts" data-k="site-prompts" role="region" aria-label="Site access requests">
+    <div class="ov-prompts sprompts" data-k="site-prompts" role="region" aria-label="Site access requests">
       {s.sitePrompts.map((p) => {
         const key = `${p.grant}:${p.site}`;
         const policyBlocked = p.status === 'policy_blocked';
         return (
-          <div key={key} class={`sprompt${policyBlocked ? ' policy' : ''}`} data-k="site-prompt" data-grant={p.grant} data-site={p.site} data-status={p.status} data-rememberable={p.canRemember ? '1' : '0'} style={{ '--ac': p.color }}>
-            <span class="sp-body">
+          <div key={key} class={`ov-card ov-sprompt sprompt${policyBlocked ? ' policy' : ''}`} data-k="site-prompt" data-grant={p.grant} data-site={p.site} data-status={p.status} data-rememberable={p.canRemember ? '1' : '0'} style={{ '--ac': p.color }}>
+            <div class="sp-head">
               <span class="pill-dot" style={{ '--c': p.spaceColor }} />
               <b class="sp-agent" data-k="sp-agent">{p.agentName}</b>
-              <span class="sp-title" data-k="sp-title">{p.title}</span>
+              <span class="sp-title" data-k="sp-title" title={p.title}>{p.title}</span>
               <span class="sp-sep">blocked</span>
+            </div>
+            <div class="sp-target">
               <code class="sp-site" data-k="sp-site">{p.site}</code>
               <span class="sp-types" data-k="sp-types">({p.types.join(', ')})</span>
               {policyBlocked ? <em class="sp-policy" data-k="sp-policy">Blocked by Space policy</em> : null}
-            </span>
-            <span class="sp-actions">
+            </div>
+            <div class="sp-actions">
               {!policyBlocked ? (
                 <>
                   <button class="sp-btn allow" data-k="sp-allow" onClick={() => send({ type: 'site-prompt', grant: p.grant, site: p.site, decision: 'allow', remember: false })}>
@@ -2755,10 +2760,101 @@ function SitePrompts({ s }: { s: ShellState }) {
               <button class="sp-btn deny" data-k="sp-deny" onClick={() => send({ type: 'site-prompt', grant: p.grant, site: p.site, decision: 'deny' })}>
                 {policyBlocked ? 'Dismiss' : 'Deny'}
               </button>
-            </span>
+            </div>
           </div>
         );
       })}
+    </div>
+  );
+}
+
+// Floating notice card (screenshots, downloads, general notices) rendered inside the native
+// topmost overlay view so appearing/dismissing causes zero Stage or Companion layout shift.
+function NoticeCard({ s }: { s: ShellState }) {
+  if (!s.notice) return null;
+  const kind = s.canMarkUp ? 'capture' : s.canOpenDownload ? 'download' : 'general';
+  return (
+    <div class={`ov-card ov-notice ov-${kind}`} data-k="notice" role="status" aria-live="polite">
+      <div class="ov-notice-text">{s.notice}</div>
+      <div class="ov-actions">
+        {s.canMarkUp ? (
+          <>
+            <CopyAgain />
+            <button class="btn" data-k="mark-up" onClick={() => send({ type: 'markup-open' })}>Mark Up</button>
+            <button class="btn" data-k="capture-show" onClick={() => send({ type: 'show-captures' })}>Show</button>
+          </>
+        ) : null}
+        {s.canOpenDownload ? (
+          <>
+            <button class="btn" data-k="download-open" onClick={() => send({ type: 'download-open' })}>Open</button>
+            <button class="btn" data-k="download-show" onClick={() => send({ type: 'download-show' })}>Show in Finder</button>
+          </>
+        ) : null}
+        <button class="btn" data-k="notice-dismiss" onClick={() => send({ type: 'dismiss-notice' })}>Dismiss</button>
+      </div>
+    </div>
+  );
+}
+
+// Root component for the dedicated transparent topmost WebContentsView overlay (`?overlay=1`).
+function OverlayShell() {
+  const s = state.value;
+  const lim = overlayLimits.value;
+  const viewRef = useRef<HTMLDivElement>(null);
+  const stackRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    document.documentElement.classList.add('is-overlay');
+    return () => document.documentElement.classList.remove('is-overlay');
+  }, []);
+
+  useEffect(() => {
+    if (s?.theme) document.documentElement.dataset.theme = s.theme;
+  }, [s?.theme]);
+
+  const measure = (): void => {
+    const vp = viewRef.current;
+    const st = stackRef.current;
+    if (!vp || !st) return;
+    const r = st.getBoundingClientRect();
+    const width = Math.ceil(Math.min(lim.maxWidth, Math.max(r.width, vp.scrollWidth)));
+    const height = Math.ceil(Math.min(lim.maxHeight, Math.max(r.height, st.scrollHeight)));
+    if (width > 0 && height > 0) api.overlaySize?.({ width, height });
+  };
+
+  useLayoutEffect(() => {
+    const vp = viewRef.current;
+    const st = stackRef.current;
+    if (!vp || !st) return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(vp);
+    ro.observe(st);
+    measure();
+    const raf = requestAnimationFrame(measure);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [s?.notice, s?.canMarkUp, s?.canOpenDownload, s?.sitePrompts.length, lim.maxWidth, lim.maxHeight, copied.value]);
+
+  if (!s || s.region || (!s.notice && !s.sitePrompts.length)) return null;
+
+  return (
+    <div
+      ref={viewRef}
+      class="ov-viewport"
+      data-k="overlay-viewport"
+      style={{
+        '--ov-max-w': `${lim.maxWidth}px`,
+        '--ov-max-h': `${lim.maxHeight}px`,
+        '--sc': s.space?.color ?? '#818c97',
+        ...toneVars(s.space?.color ?? '#818c97'),
+      }}
+    >
+      <div ref={stackRef} class="ov-stack" data-k="overlay-stack">
+        <NoticeCard s={s} />
+        <SitePrompts s={s} />
+      </div>
     </div>
   );
 }
@@ -3002,8 +3098,9 @@ function Stage({ s }: { s: ShellState }) {
       window.removeEventListener('resize', report);
     };
   }, []);
-  // The stage moves when a bar above it appears or goes.
-  const bars = `${Boolean(s.privacyLock)}${Boolean(s.configProblem)}${Boolean(s.notice)}${s.arranging}${Boolean(s.signIn)}${Boolean(s.find)}${Boolean(s.watch)}${Boolean(s.warp)}${editing.value?.kind === 'new-agent' || editing.value?.kind === 'new-remote-agent'}`;
+  // The stage moves when an in-flow bar above it appears or goes.
+  // Notices and SitePrompts float in the native overlay view so they never shift the stage.
+  const bars = `${Boolean(s.privacyLock)}${Boolean(s.configProblem)}${s.arranging}${Boolean(s.signIn)}${Boolean(s.find)}${Boolean(s.watch)}${Boolean(s.warp)}${editing.value?.kind === 'new-agent' || editing.value?.kind === 'new-remote-agent'}`;
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -3260,7 +3357,6 @@ function Shell() {
           <AppBar s={s} />
           <AgentLine s={s} />
         </div>
-        <SitePrompts s={s} />
         <TabStrip s={s} />
         {s.privacyLock ? (
           <div class="bar plock" data-k="privacy-lock-bar" role="status" aria-label="Privacy Lock active">
@@ -3294,25 +3390,6 @@ function Shell() {
             <button class="btn" data-k="arrange-done" onClick={() => send({ type: 'arrange', on: false })}>Done</button>
           </div>
         ) : null}
-        {s.notice ? (
-          <div class="bar note" data-k="notice">
-            <span>{s.notice}</span>
-            {s.canMarkUp ? (
-              <>
-                <CopyAgain />
-                <button class="btn" data-k="mark-up" onClick={() => send({ type: 'markup-open' })}>Mark Up</button>
-                <button class="btn" onClick={() => send({ type: 'show-captures' })}>Show</button>
-              </>
-            ) : null}
-            {s.canOpenDownload ? (
-              <>
-                <button class="btn" data-k="download-open" onClick={() => send({ type: 'download-open' })}>Open</button>
-                <button class="btn" data-k="download-show" onClick={() => send({ type: 'download-show' })}>Show in Finder</button>
-              </>
-            ) : null}
-            <button class="btn" onClick={() => send({ type: 'dismiss-notice' })}>Dismiss</button>
-          </div>
-        ) : null}
         {s.signIn ? <SignIn a={s.signIn} /> : null}
         {s.find ? <Find f={s.find} /> : null}
         {s.warp ? <WarpSheet w={s.warp} /> : null}
@@ -3328,7 +3405,9 @@ function Shell() {
   );
 }
 
+const isOverlay = new URLSearchParams(window.location.search).get('overlay') === '1';
 api.onState((next) => (state.value = next));
 api.onEdit((kind, id) => (editing.value = { kind, id }));
-render(<Shell />, document.getElementById('root')!);
+api.onOverlayLimits?.((next) => (overlayLimits.value = next));
+render(isOverlay ? <OverlayShell /> : <Shell />, document.getElementById('root')!);
 api.ready();

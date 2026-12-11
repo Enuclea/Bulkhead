@@ -165,6 +165,11 @@ type Item = {
   error: string | null;
   // Set while the browser itself is closing the view, so its 'closed' event isn't taken for the
   // page closing itself.
+  // Number of consecutive CDP resume failures on a live frozen view; after a transient retry fails
+  // again on a visible view, doResume() snapshots and recreates the view instead of staying stuck.
+  resumeFailures?: number;
+  // Set while we are intentionally closing the view (sleep/remove/resume-recovery) so the 'closed'
+  // listener does not treat it as the page closing itself.
   closing: boolean;
   navDirty: boolean;
   op: Promise<void>;
@@ -1475,8 +1480,9 @@ export class Browser {
     }
     if (
       item.state === 'blank' ||
-      (item.state === 'sleeping' && !item.snapshot) ||
+      (item.state === 'sleeping' && !this.snapshotTargetUrl(item.snapshot)) ||
       (item.state === 'awake' &&
+        item.pending === 0 &&
         (!item.view ||
           item.view.isDestroyed() ||
           (!item.loading && !item.error && (!item.view.url() || item.view.url() === 'about:blank'))))
@@ -1570,6 +1576,83 @@ export class Browser {
     await this.layout();
     this.changed();
     return true;
+  }
+
+  private closeableTabsRight(id: string): Item[] {
+    const anchor = this.items.get(id);
+    if (!anchor || anchor.kind !== 'tab' || anchor.grant || !this.isSpaceAllowed(anchor.spaceId)) return [];
+    const rt = this.spaces.get(anchor.spaceId);
+    if (!rt) return [];
+    const idx = rt.tabs.indexOf(id);
+    if (idx < 0) return [];
+    return rt.tabs
+      .slice(idx + 1)
+      .map((tid) => this.items.get(tid))
+      .filter((it): it is Item => Boolean(it && it.kind === 'tab' && !it.grant));
+  }
+
+  private closeableTabsInSpace(spaceId: string): Item[] {
+    if (!this.isSpaceAllowed(spaceId)) return [];
+    const rt = this.spaces.get(spaceId);
+    if (!rt) return [];
+    return rt.tabs
+      .map((tid) => this.items.get(tid))
+      .filter((it): it is Item => Boolean(it && it.kind === 'tab' && !it.grant));
+  }
+
+  closeableTabsRightCount(id: string): number {
+    return this.closeableTabsRight(id).length;
+  }
+
+  closeableTabsCount(spaceId: string): number {
+    return this.closeableTabsInSpace(spaceId).length;
+  }
+
+  private async closeTabsRight(id: string): Promise<void> {
+    const anchor = this.items.get(id);
+    if (!anchor || anchor.kind !== 'tab' || anchor.grant || !this.isSpaceAllowed(anchor.spaceId)) return;
+    const rt = this.spaces.get(anchor.spaceId);
+    if (!rt) return;
+    const targets = this.closeableTabsRight(id);
+    if (!targets.length) return;
+    const space = this.spaceDef(anchor.spaceId);
+    const remember = !space?.incognito;
+    const wasActive = rt.active;
+    for (const item of targets) {
+      if (this.items.get(item.id) !== item || item.grant) continue;
+      await this.removeItem(item, 'you closed tabs to the right', { remember });
+    }
+    const kept = wasActive ? this.items.get(wasActive) : null;
+    if (kept && !kept.grant) rt.active = wasActive;
+    else if (this.items.get(anchor.id) === anchor && !anchor.grant) rt.active = anchor.id;
+    await this.layout();
+    this.changed();
+  }
+
+  private async closeAllTabs(spaceId: string): Promise<void> {
+    if (!this.isSpaceAllowed(spaceId)) return;
+    const rt = this.spaces.get(spaceId);
+    if (!rt) return;
+    const targets = this.closeableTabsInSpace(spaceId);
+    if (!targets.length) return;
+    const space = this.spaceDef(spaceId);
+    const remember = !space?.incognito;
+    const wasActive = rt.active;
+    const activeWasApp = Boolean(wasActive && this.items.get(wasActive)?.kind === 'app');
+    for (const item of targets) {
+      if (this.items.get(item.id) !== item || item.grant) continue;
+      await this.removeItem(item, 'you closed all tabs', { remember });
+    }
+    if (activeWasApp && wasActive && this.items.has(wasActive) && !this.items.get(wasActive)?.grant) {
+      rt.active = wasActive;
+    } else if (!rt.active || !this.items.has(rt.active) || this.items.get(rt.active)?.grant) {
+      rt.active = rt.tabs.find((tid) => {
+        const it = this.items.get(tid);
+        return Boolean(it && it.kind === 'tab' && !it.grant);
+      }) ?? null;
+    }
+    await this.layout();
+    this.changed();
   }
 
   // Reopens the most recently closed tab in its own space, with its history.
@@ -1763,8 +1846,9 @@ export class Browser {
     }
     if (
       item.state === 'blank' ||
-      (item.state === 'sleeping' && !item.snapshot) ||
+      (item.state === 'sleeping' && !this.snapshotTargetUrl(item.snapshot)) ||
       (item.state === 'awake' &&
+        item.pending === 0 &&
         (!item.view ||
           item.view.isDestroyed() ||
           (!item.loading && !item.error && (!item.view.url() || item.view.url() === 'about:blank'))))
@@ -2277,26 +2361,77 @@ export class Browser {
     this.log('lifecycle', `froze ${this.label(item)}: ${why}`);
   }
 
+  private snapshotTargetUrl(snap: SleepSnapshot | null | undefined): string | null {
+    if (!snap) return null;
+    const entries = Array.isArray(snap.entries) ? snap.entries : [];
+    const index = Math.min(Math.max(0, snap.index ?? 0), Math.max(0, entries.length - 1));
+    const candidate = entries[index]?.url || snap.url || '';
+    return candidate && candidate !== 'about:blank' && isAllowedUrl(candidate) ? candidate : null;
+  }
+
+  private appFallbackUrl(item: Item): string | null {
+    if (item.kind === 'app') {
+      const resolved = this.appOf(item);
+      if (resolved && !resolved.app.needs && isAllowedUrl(resolved.app.url)) return resolved.app.url;
+    } else if (item.kind === 'companion' && item.appId && item.companionGroupId) {
+      const found = this.companionGroups().find((g) => g.group.id === item.companionGroupId);
+      const app = found?.group.apps.find((a) => a.id === item.appId);
+      if (found && app) {
+        const last = found.group.incognito ? null : this.deps.state.data.spaces[item.spaceId]?.apps?.[app.id]?.url;
+        const candidate = app.mode === 'follow' && last && isAllowedUrl(last) ? last : app.url;
+        if (isAllowedUrl(candidate)) return candidate;
+      }
+    }
+    return item.url && isAllowedUrl(item.url) ? item.url : null;
+  }
+
   private async doResume(item: Item, why: string): Promise<void> {
     if (!item.view || item.state !== 'frozen' || item.view.isDestroyed()) return;
+    const deadView = item.view;
     try {
-      await this.engine.resume(item.view);
+      await this.engine.resume(deadView);
     } catch (e) {
-      if (item.view.isDestroyed()) {
-        this.log('lifecycle', `resume ${this.label(item)} failed (${(e as Error).message}); recreating destroyed view`);
+      item.resumeFailures = (item.resumeFailures ?? 0) + 1;
+      if (deadView.isDestroyed() || (item.visible && item.resumeFailures >= 2)) {
+        this.log('lifecycle', `resume ${this.label(item)} failed (${(e as Error).message}); recovering view`);
+        let snap: SleepSnapshot | null = null;
+        if (!deadView.isDestroyed()) {
+          try {
+            snap = this.engine.snapshot(deadView, item.facts);
+          } catch {}
+          this.engine.place(deadView, null);
+          item.closing = true;
+          try {
+            await this.engine.close(deadView).catch(() => {});
+          } finally {
+            item.closing = false;
+          }
+        }
         item.view = null;
-        item.state = 'blank';
-        if (item.url && isAllowedUrl(item.url)) this.load(item, item.url);
+        item.facts = null;
+        item.resumeFailures = 0;
+        if (snap && this.snapshotTargetUrl(snap)) {
+          item.snapshot = snap;
+          item.state = 'sleeping';
+          await this.doWake(item, `recovered after failed resume: ${why}`);
+        } else {
+          item.state = 'blank';
+          const fallback = this.appFallbackUrl(item);
+          if (fallback) this.load(item, fallback);
+        }
+        if (item.visible) this.place(item);
         return;
       }
-      // Keep item.state === 'frozen' and let runOp schedule a retry instead of marking a
-      // still-CDP-frozen renderer awake.
+      // First transient failure on a live view: keep item.state === 'frozen' so a retry can
+      // resume the live renderer without losing JS state before falling back to full recreation.
       throw e;
     }
+    item.resumeFailures = 0;
     item.state = 'awake';
     item.facts = null;
-    if (!item.loading && !item.error && (!item.view.url() || item.view.url() === 'about:blank') && item.url && isAllowedUrl(item.url)) {
-      this.load(item, item.url);
+    if (!item.loading && !item.error && (!item.view.url() || item.view.url() === 'about:blank')) {
+      const fallback = this.appFallbackUrl(item);
+      if (fallback) this.load(item, fallback);
     }
     this.log('lifecycle', `resumed ${this.label(item)}: ${why}`);
   }
@@ -2345,7 +2480,19 @@ export class Browser {
   }
 
   private async doWake(item: Item, why: string): Promise<void> {
-    if (item.state !== 'sleeping' || !item.snapshot) return;
+    if (item.state !== 'sleeping') return;
+    const snapUrl = this.snapshotTargetUrl(item.snapshot);
+    if (!snapUrl) {
+      item.snapshot = null;
+      const fallback = this.appFallbackUrl(item);
+      if (fallback) {
+        this.log('lifecycle', `waking ${this.label(item)} via fallback URL (snapshot had no valid URL): ${why}`);
+        this.load(item, fallback);
+      } else {
+        item.state = 'blank';
+      }
+      return;
+    }
     let partition = this.partitionFor(item);
     if (!partition && !item.side) {
       this.ensureOpen(item.spaceId);
@@ -2353,7 +2500,7 @@ export class Browser {
     }
     if (!partition) return;
     const started = this.now();
-    const view = this.engine.wake(partition, item.snapshot);
+    const view = this.engine.wake(partition, item.snapshot!);
     // A woken page is a new page: whatever opened it, or it opened, can no longer reach it.
     item.family = item.id;
     this.clearMediaBackstop(item);
@@ -2361,10 +2508,18 @@ export class Browser {
     item.state = 'awake';
     item.snapshot = null;
     item.facts = null;
+    item.error = null;
+    // Reflect loading immediately when wake runs asynchronously so the UI shows feedback right
+    // away and a rapid second click cannot race with the in-flight navigationHistory.restore().
+    if (!view.url() || view.url() === 'about:blank') {
+      item.loading = true;
+    }
+    if (!item.url) item.url = snapUrl;
     item.countTainted = false;
     item.mediaTainted = false;
     item.clearCountTaintOnLoad = false;
     item.nav = view.nav();
+    this.changed();
     this.log('lifecycle', `woke ${this.label(item)} in ${this.now() - started} ms: ${why}`);
   }
 
@@ -4422,16 +4577,18 @@ export class Browser {
         // What is lent is a placeholder in your space: selecting it watches it where it is.
         if (item.grant) return item.kind === 'app' && item.state === 'blank' ? this.openApp(item.spaceId, item.appId!) : this.setWatch({ item: item.id });
         rt.active = item.id;
-        if (item.kind === 'app' && item.state === 'blank') return this.openApp(item.spaceId, item.appId!);
+        if (item.kind === 'app' && (item.state === 'blank' || (item.state === 'sleeping' && !this.snapshotTargetUrl(item.snapshot)))) {
+          return this.openApp(item.spaceId, item.appId!);
+        }
         if (
           item.state === 'awake' &&
+          item.pending === 0 &&
           (!item.view ||
             item.view.isDestroyed() ||
-            (!item.loading && !item.error && (!item.view.url() || item.view.url() === 'about:blank'))) &&
-          item.url &&
-          isAllowedUrl(item.url)
+            (!item.loading && !item.error && (!item.view.url() || item.view.url() === 'about:blank')))
         ) {
-          this.load(item, item.url);
+          const fallback = this.appFallbackUrl(item);
+          if (fallback) this.load(item, fallback);
         }
         this.selectSpace(item.spaceId);
         return;
@@ -4450,6 +4607,21 @@ export class Browser {
       case 'close-item': {
         const item = cmd.id ? this.items.get(cmd.id) : active;
         if (item && (ownerOfSpace(item.spaceId) || this.isSpaceAllowed(item.spaceId))) await this.removeItem(item, 'you closed it');
+        return;
+      }
+      case 'close-tabs-right': {
+        await this.closeTabsRight(cmd.id);
+        return;
+      }
+      case 'close-all-tabs': {
+        if (cmd.id) {
+          const item = this.items.get(cmd.id);
+          if (!item || item.kind !== 'tab') return;
+          await this.closeAllTabs(item.spaceId);
+          return;
+        }
+        const spaceId = cmd.space ?? this.activeSpace;
+        if (spaceId) await this.closeAllTabs(spaceId);
         return;
       }
       case 'navigate': {

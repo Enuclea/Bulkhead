@@ -508,6 +508,12 @@ export function installMenus(deps: MenuDeps) {
       { label: 'Copy Address', enabled: web, click: () => void clipboard.writeText(info.url).catch(() => {}) },
       sep,
       { label: isTab ? 'Close Tab' : 'Close App Page', click: run({ type: 'close-item', id }) },
+      ...(isTab
+        ? [
+            { label: 'Close Tabs to the Right', enabled: browser.closeableTabsRightCount(id) > 0, click: run({ type: 'close-tabs-right', id }) },
+            { label: 'Close All Tabs', enabled: browser.closeableTabsCount(info.spaceId) > 0, click: run({ type: 'close-all-tabs', id }) },
+          ]
+        : []),
     ];
   }
 

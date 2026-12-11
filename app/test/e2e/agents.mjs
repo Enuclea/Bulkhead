@@ -1675,30 +1675,42 @@ export async function agentChecks(h) {
 
         // Switch to another space (Bravo) and confirm the prompt remains anchored directly underneath the agent line.
         await inSpace('sp-bravo');
-        const geom = await dom(`(() => {
+        const shellGeom = await app.shell(`(() => {
           const line = document.querySelector('[data-k="agent-line"]')?.getBoundingClientRect();
           const tabs = document.querySelector('.tabs')?.getBoundingClientRect();
-          const p = document.querySelector('[data-k="site-prompt"][data-site="cdn-a.app-assets.test"]');
-          if (!line || !tabs || !p) return null;
-          const r = p.getBoundingClientRect();
-          return {
-            belowLine: r.top >= line.bottom - 2,
-            aboveTabs: r.bottom <= tabs.top + 2,
-            rightAligned: Math.abs(r.right - line.right) <= 24,
-            hasAllow: Boolean(p.querySelector('[data-k="sp-allow"]')),
-            hasRemember: Boolean(p.querySelector('[data-k="sp-remember"]')),
-            hasDeny: Boolean(p.querySelector('[data-k="sp-deny"]')),
-            agent: p.querySelector('[data-k="sp-agent"]')?.textContent ?? '',
-            title: p.querySelector('[data-k="sp-title"]')?.textContent ?? '',
-            site: p.querySelector('[data-k="sp-site"]')?.textContent ?? '',
-            types: p.querySelector('[data-k="sp-types"]')?.textContent ?? '',
-            rawText: p.textContent ?? '',
-          };
+          if (!line || !tabs) return null;
+          return { lineRight: line.right, tabsBottom: tabs.bottom };
         })()`);
+        const ovInfo = await app.ctl('overlayInfo');
+        const promptDom = await app.ctl('evalOverlay', {
+          js: `(() => {
+            const p = document.querySelector('[data-k="site-prompt"][data-site="cdn-a.app-assets.test"]');
+            if (!p) return null;
+            return {
+              hasAllow: Boolean(p.querySelector('[data-k="sp-allow"]')),
+              hasRemember: Boolean(p.querySelector('[data-k="sp-remember"]')),
+              hasDeny: Boolean(p.querySelector('[data-k="sp-deny"]')),
+              agent: p.querySelector('[data-k="sp-agent"]')?.textContent ?? '',
+              title: p.querySelector('[data-k="sp-title"]')?.textContent ?? '',
+              site: p.querySelector('[data-k="sp-site"]')?.textContent ?? '',
+              types: p.querySelector('[data-k="sp-types"]')?.textContent ?? '',
+              rawText: p.textContent ?? '',
+            };
+          })()`,
+        });
+        const geom =
+          shellGeom && ovInfo?.attached && ovInfo.bounds && promptDom
+            ? {
+                topmost: ovInfo.topmost,
+                belowTabs: ovInfo.bounds.y >= shellGeom.tabsBottom - 2,
+                rightAligned: Math.abs(ovInfo.bounds.x + ovInfo.bounds.width - shellGeom.lineRight) <= 36,
+                ...promptDom,
+              }
+            : null;
         check(
-          'promoted App blocked cross-origin fetch shows exact-host allow prompt directly under the agent bubble (even in another Space) with Allow & Remember and zero secret/path leakage',
-          Boolean(geom) && geom.belowLine && geom.aboveTabs && geom.rightAligned && geom.hasAllow && geom.hasRemember && geom.hasDeny && geom.agent === 'Atlas' && geom.title === 'PageOne' && geom.site === cdnA && /xhr/.test(geom.types) && !/NEVERLOGME|assetMap/.test(geom.rawText),
-          geom,
+          'promoted App blocked cross-origin fetch shows exact-host allow prompt in floating overlay (even in another Space) with Allow & Remember and zero secret/path leakage',
+          Boolean(geom) && geom.topmost && geom.belowTabs && geom.rightAligned && geom.hasAllow && geom.hasRemember && geom.hasDeny && geom.agent === 'Atlas' && geom.title === 'PageOne' && geom.site === cdnA && /xhr/.test(geom.types) && !/NEVERLOGME|assetMap/.test(geom.rawText),
+          { geom, shellGeom, ovInfo, promptDom },
         );
 
         const listedPending = JSON.parse((await rm.call('list_tabs')).text);

@@ -11,6 +11,10 @@ contextBridge.exposeInMainWorld('bulkhead', {
   onEdit: (fn: (kind: string, id: string | null) => void) => {
     ipcRenderer.on('shell:edit', (_e, kind, id) => fn(kind, id));
   },
+  onOverlayLimits: (fn: (limits: { maxWidth: number; maxHeight: number }) => void) => {
+    ipcRenderer.on('overlay:limits', (_e, limits) => fn(limits));
+  },
+  overlaySize: (size: { width: number; height: number }) => ipcRenderer.send('overlay:size', size),
   ready: () => ipcRenderer.send('shell:ready'),
   send: (command: unknown) => ipcRenderer.send('shell:command', command),
   // Asks the main process for a native menu: for a tab, a space, an app, a group or the rail.

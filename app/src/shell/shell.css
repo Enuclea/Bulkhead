@@ -561,19 +561,69 @@ img.fav { background: none; opacity: 1; border-radius: 50%; }
 .amark.st-needs_you { box-shadow: inset 0 0 0 2px var(--warn); }
 .amark.st-done { box-shadow: inset 0 0 0 1.5px var(--ok); }
 .aline-none { display: grid; place-items: center; width: 24px; height: 24px; color: var(--muted); opacity: .35; }
-/* Site-fence allow prompts: compact right-aligned strip directly underneath the agent line. */
-.sprompts { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; padding: 5px 10px; border-bottom: 1px solid var(--hair); background: var(--chrome); }
-.sprompt { max-width: 100%; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--line)); background: color-mix(in srgb, var(--warn) 11%, var(--raise)); font-size: 12px; }
-.sprompt.policy { border-color: color-mix(in srgb, var(--bad) 50%, var(--line)); background: color-mix(in srgb, var(--bad) 10%, var(--raise)); }
-.sp-body { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
+/* ---------- floating overlay (notices, screenshots & bot access requests) ---------- */
+html.is-overlay, html.is-overlay body { background: transparent !important; overflow: hidden; }
+html.is-overlay #root { width: max-content; min-width: 100%; height: auto; }
+.ov-viewport { width: max-content; max-width: var(--ov-max-w, 468px); max-height: var(--ov-max-h, 520px); overflow-y: auto; overflow-x: hidden; margin-left: auto; scrollbar-width: thin; }
+.ov-viewport::-webkit-scrollbar { width: 5px; }
+.ov-viewport::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--muted) 42%, transparent); border-radius: 3px; }
+.ov-stack { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; padding: 6px 10px 14px 14px; }
+.ov-card {
+  width: max-content;
+  max-width: calc(var(--ov-max-w, 468px) - 24px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--line) 85%, var(--fg) 15%);
+  background: color-mix(in srgb, var(--raise) 94%, var(--chrome));
+  color: var(--fg);
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--frame-shadow) 88%, transparent), 0 2px 6px color-mix(in srgb, var(--frame-shadow) 65%, transparent), inset 0 1px 0 var(--hair);
+  animation: ov-in .18s cubic-bezier(.22, 1, .36, 1) both;
+}
+:root[data-theme="paper"] .ov-card {
+  background: color-mix(in srgb, var(--raise) 98%, var(--chrome));
+  border-color: color-mix(in srgb, var(--line) 90%, var(--fg) 10%);
+  box-shadow: 0 10px 26px rgb(15 23 32 / .16), 0 2px 6px rgb(15 23 32 / .1), inset 0 1px 0 rgb(255 255 255 / .8);
+}
+@keyframes ov-in {
+  from { opacity: 0; transform: translateY(-6px) scale(.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ov-card { animation: none; }
+}
+.ov-notice {
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--raise));
+}
+.ov-notice-text { font-size: 12.5px; line-height: 1.42; color: var(--fg); overflow-wrap: anywhere; }
+.ov-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+.ov-prompts { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; width: 100%; }
+.ov-sprompt {
+  border-left: 3px solid var(--ac, var(--warn));
+  border-color: color-mix(in srgb, var(--warn) 48%, var(--line));
+  border-left-color: var(--ac, var(--warn));
+  background: color-mix(in srgb, var(--warn) 7%, var(--raise));
+  font-size: 12px;
+  gap: 6px;
+}
+.ov-sprompt.policy {
+  border-color: color-mix(in srgb, var(--bad) 50%, var(--line));
+  border-left-color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 8%, var(--raise));
+}
+.sp-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.sp-target { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
 .sp-agent { font-weight: 650; }
-.sp-title { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.sp-title { max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .sp-sep { color: var(--muted); }
-.sp-site { font-family: var(--font-mono); font-size: 11.5px; font-weight: 600; user-select: text; }
+.sp-site { font-family: var(--font-mono); font-size: 11.5px; font-weight: 600; user-select: text; padding: 1px 5px; border-radius: 5px; background: color-mix(in srgb, var(--fg) 7%, transparent); }
 .sp-types { color: var(--muted); font-size: 11.5px; }
 .sp-policy { font-style: normal; color: var(--bad); font-weight: 600; font-size: 11.5px; }
-.sp-actions { display: inline-flex; align-items: center; gap: 4px; flex: none; }
-.sp-btn { height: 22px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--raise-2); color: var(--fg); font-size: 11.5px; font-weight: 600; cursor: pointer; }
+.sp-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 5px; }
+.sp-btn { height: 24px; padding: 0 9px; border-radius: 6px; border: 1px solid var(--line); background: var(--raise-2); color: var(--fg); font-size: 11.5px; font-weight: 600; cursor: pointer; }
 .sp-btn:hover { border-color: var(--muted); }
 .sp-btn.allow { border-color: color-mix(in srgb, var(--ok) 55%, var(--line)); background: color-mix(in srgb, var(--ok) 18%, var(--raise)); }
 .sp-btn.remember { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); background: color-mix(in srgb, var(--accent) 18%, var(--raise)); }
