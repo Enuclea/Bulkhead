@@ -1,7 +1,7 @@
 // Real-Electron end-to-end tests for Pinned Sections (3-zone Space Rail),
 // Searchable "Directory" Groups (24h active working set, live search, inline create
 // with additive template hydration, Show all, Rearrange reveal, zero YAML churn),
-// and Dan's Strict Privacy Lock rule.
+// and the strict Privacy Lock rule.
 // Runs strictly against isolated temporary userData directories.
 
 import crypto from 'node:crypto';
@@ -55,6 +55,7 @@ function buildPinnedSearchEnv(siteUrl) {
       (c) => `  - id: ${c.id}\n    name: "${c.name}"\n    color: "${c.color}"${c.exempt ? '\n    privacy_lock_exempt: true' : ''}`,
     ),
     `  - id: sp-move-me\n    name: "Moveable Client"\n    color: "#ab8be3"\n    templates: [tpl-custom]`,
+    `  - id: sp-arch-quiet-exempt\n    name: "Archive Exempt"\n    color: "#7f99ef"\n    privacy_lock_exempt: true`,
   ];
 
   const configFile = path.join(cfgDir, 'bulkhead.config.yaml');
@@ -91,6 +92,8 @@ rail:
     spaces: [${clientDefs.map((c) => c.id).join(', ')}]
   - group: { id: grp-staging, name: Staging, collapsed: false }
     spaces: [sp-move-me]
+  - group: { id: grp-archive, name: Silent Archive, collapsed: false, search: true, recent_window: 24h }
+    spaces: [sp-arch-quiet-exempt]
 spaces:
 ${spaceYaml.join('\n')}
 `,
@@ -102,6 +105,7 @@ ${spaceYaml.join('\n')}
   for (const c of clientDefs) {
     spaceLastUsedAt[c.id] = now - c.ageHours * HOUR;
   }
+  spaceLastUsedAt['sp-arch-quiet-exempt'] = now - 48 * HOUR;
   const stateFile = path.join(userData, 'state.json');
   fs.writeFileSync(
     stateFile,
@@ -381,9 +385,15 @@ export async function pinnedSearchableGroupsChecks({ site, App, check, waitFor, 
       );
     });
 
-    // 5. Strict Privacy Lock rule: search disabled, query cleared, ONLY (already visible AND exempt) stays visible
-    await attempt('Strict Privacy Lock: disables search, clears active query, hides quiet-exempt and non-exempt spaces', async () => {
-      // Type "quiet" into Clients search so Quiet Exempt Clinic (48h old, exempt) is shown in search results right before lock
+    // 5. Strict Privacy Lock rule: search disabled, query & Show all cleared (stay cleared on unlock),
+    //    empty search groups hidden without leaking group names, ONLY (already visible AND exempt) stays visible
+    await attempt('Strict Privacy Lock: disables search, clears query & Show all through unlock, hides empty search groups & quiet-exempt spaces', async () => {
+      const archivePresentBefore = await app.shell('Boolean(document.querySelector(\'[data-k="group-grp-archive"]\'))');
+
+      // Turn on Show all AND type "quiet" into Clients search so both Show all and an active query
+      // are revealing quiet spaces (including Quiet Exempt Clinic) right before Privacy Lock engages.
+      await app.click('group-quiet-toggle-grp-clients');
+      await app.seen('document.querySelector(\'[data-k="group-quiet-toggle-grp-clients"]\')?.textContent?.trim() === "Hide quiet"', 'Show all active before lock', 4000);
       await setInputValue(app, '[data-k="group-search-grp-clients"]', 'quiet');
       await app.seen('Boolean(document.querySelector(\'[data-k="space-sp-cli-quiet-exempt"]\'))', 'Quiet Exempt Clinic visible via search before lock', 4000);
 
@@ -397,47 +407,69 @@ export async function pinnedSearchableGroupsChecks({ site, App, check, waitFor, 
         const quietToggle = document.querySelector('[data-k="group-quiet-toggle-grp-clients"]');
         const createBtn = document.querySelector('[data-k="group-create-grp-clients"]');
         const clientSpaceKeys = [...document.querySelectorAll('[data-k="group-items-grp-clients"] [data-k^="space-"]')].map((e) => e.dataset.k);
+        const archiveGroupEl = document.querySelector('[data-k="group-grp-archive"]');
+        const domMentionsArchive = document.body.innerText.includes('Silent Archive');
         return {
           inputDisabled: Boolean(input?.disabled),
           inputValue: input?.value ?? null,
           hasQuietToggle: Boolean(quietToggle),
           hasCreateBtn: Boolean(createBtn),
           clientSpaceKeys,
+          archiveHiddenInDom: !archiveGroupEl && !domMentionsArchive,
         };
       })()`);
 
-      // Verify Quiet Exempt Clinic is NOT in shellState().rail, NOT in Quick Switcher, and cannot be selected
+      // Verify Quiet Exempt Clinic and Silent Archive are NOT in shellState().rail, NOT in Quick Switcher, and cannot be selected
       const lockedState = await app.state();
-      const railHasQuietExempt = lockedState.shell.rail.some((r) => r.kind !== 'separator' && r.spaces.some((s) => s.id === 'sp-cli-quiet-exempt'));
+      const railHasQuietExempt = lockedState.shell.rail.some((r) => r.kind !== 'separator' && r.spaces.some((s) => s.id === 'sp-cli-quiet-exempt' || s.id === 'sp-arch-quiet-exempt'));
+      const railHasArchiveGroup = lockedState.shell.rail.some((r) => r.kind === 'group' && r.id === 'grp-archive');
       await app.command({ type: 'switcher', open: true });
       await app.seen('Boolean(document.querySelector(".switcher"))', 'Quick Switcher opened while locked', 4000);
       const switcherState = await app.state();
-      const switcherHasQuietExempt = (switcherState.shell.switcher ?? []).some((e) => e.id === 'sp-cli-quiet-exempt');
+      const switcherHasQuietExempt = (switcherState.shell.switcher ?? []).some((e) => e.id === 'sp-cli-quiet-exempt' || e.id === 'sp-arch-quiet-exempt');
       await app.command({ type: 'switcher', open: false });
       await app.seen('!document.querySelector(".switcher")', 'Quick Switcher closed', 4000);
       await app.command({ type: 'select-space', id: 'sp-cli-quiet-exempt' });
       const activeAfterAttempt = (await app.state()).activeSpace;
 
-      // Unlock Privacy Lock and verify search re-enables cleanly
+      // Unlock Privacy Lock and verify search re-enables with query STILL empty, Show all STILL off, and Silent Archive restored
       await app.ctl('answer', { confirm: true });
       await app.command({ type: 'privacy-unlock' });
       await app.seen('!document.querySelector(\'[data-k="rail-locked-summary"]\')', 'Privacy Lock unlocked', 4000);
       await waitFrame(app);
-      const unlockedInputDisabled = await app.shell('Boolean(document.querySelector(\'[data-k="group-search-grp-clients"]\')?.disabled)');
+      const unlockedDom = await app.shell(`(() => {
+        const input = document.querySelector('[data-k="group-search-grp-clients"]');
+        const quietToggle = document.querySelector('[data-k="group-quiet-toggle-grp-clients"]');
+        const clientCount = document.querySelectorAll('[data-k="group-items-grp-clients"] [data-k^="space-"]').length;
+        return {
+          inputDisabled: Boolean(input?.disabled),
+          inputValue: input?.value ?? null,
+          quietToggleText: quietToggle?.textContent?.trim() ?? '',
+          clientCount,
+          archiveRestored: Boolean(document.querySelector('[data-k="group-grp-archive"]')),
+        };
+      })()`);
       await app.ctl('answer', {});
 
       check(
-        'Strict Privacy Lock: search disabled & cleared, Show all/Create hidden, Alpha Care (visible+exempt) shown, Quiet Exempt Clinic hidden & unsearchable',
-        lockDom.inputDisabled &&
+        'Strict Privacy Lock: search disabled, query & Show all stay cleared after unlock, empty search group hidden without name leak, quiet-exempt hidden & unsearchable',
+        archivePresentBefore &&
+          lockDom.inputDisabled &&
           lockDom.inputValue === '' &&
           !lockDom.hasQuietToggle &&
           !lockDom.hasCreateBtn &&
+          lockDom.archiveHiddenInDom &&
           JSON.stringify(lockDom.clientSpaceKeys) === JSON.stringify(['space-sp-cli-recent-exempt']) &&
           !railHasQuietExempt &&
+          !railHasArchiveGroup &&
           !switcherHasQuietExempt &&
           activeAfterAttempt === 'sp-work-1' &&
-          unlockedInputDisabled === false,
-        { lockDom, railHasQuietExempt, switcherHasQuietExempt, activeAfterAttempt, unlockedInputDisabled },
+          unlockedDom.inputDisabled === false &&
+          unlockedDom.inputValue === '' &&
+          unlockedDom.quietToggleText === '15 quiet · Show all' &&
+          unlockedDom.clientCount === 4 &&
+          unlockedDom.archiveRestored,
+        { archivePresentBefore, lockDom, railHasQuietExempt, railHasArchiveGroup, switcherHasQuietExempt, activeAfterAttempt, unlockedDom },
       );
     });
 

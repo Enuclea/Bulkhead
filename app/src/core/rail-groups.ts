@@ -65,7 +65,7 @@ export type PrivacyLockVisibilityInput = {
 // - For searchable (`search: true`) groups: ONLY Spaces currently in that group's
 //   working set (active, lent, audible, or used within `recent_window`) are included.
 //   Any quiet/sleeping Space in a searchable group is excluded even if marked
-//   `privacy_lock_exempt`, enforcing Dan's strict Privacy Lock rule: a Space must be
+//   `privacy_lock_exempt`, enforcing the strict Privacy Lock rule: a Space must be
 //   BOTH already visible AND exempt/kept to remain visible while Privacy Lock is on.
 export function computePrivacyLockVisibleSpaceIds(config: Config, input: PrivacyLockVisibilityInput): Set<string> {
   const visible = new Set<string>();
