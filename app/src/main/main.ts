@@ -26,6 +26,7 @@ import { startAgents, type AgentServices } from './agents.ts';
 import { Logger } from './log.ts';
 import { PressureWatcher, readPressureLevel } from './memory-pressure.ts';
 import { installMenus } from './menus.ts';
+import { OverlayController } from './overlay.ts';
 import { createIconResolver, importIconFile, pickIconDialog } from './icons.ts';
 import { detectLocalSources, parseSourceBuffer, parseSourceFileFromDisk } from './import-sources.ts';
 import { authenticatePrivacyUnlock, lockOnePassword } from './privacy-lock.ts';
@@ -99,6 +100,7 @@ const handsOff = __E2E__ && Boolean(arg('e2e-out'));
 const mayTakeKeyboard = (): boolean => !handsOff || BrowserWindow.getFocusedWindow() !== null;
 
 let win: BrowserWindow | null = null;
+let overlay: OverlayController | null = null;
 let browser: Browser | null = null;
 let engine: ElectronEngine | null = null;
 let config: ConfigStore | null = null;
@@ -188,6 +190,13 @@ async function start(): Promise<void> {
   shellContents.on('will-navigate', (e) => e.preventDefault());
   shellContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
+  overlay = new OverlayController({
+    window: liveWindow,
+    preload: path.join(__dirname, 'preload-shell.cjs'),
+    htmlFile: path.join(__dirname, 'shell', 'index.html'),
+  });
+  const ov = overlay;
+
   engine = new ElectronEngine({
     window: liveWindow,
     preloads: { tab: path.join(__dirname, 'preload-tab.cjs'), extension: path.join(__dirname, 'preload-extension.cjs') },
@@ -205,6 +214,7 @@ async function start(): Promise<void> {
     pageRadius: PAGE_RADIUS,
     takesKeyboard: mayTakeKeyboard,
     dialogWaitMs: __E2E__ && arg('agent-dialog-ms') ? Math.max(1, Number(arg('agent-dialog-ms'))) : undefined,
+    onArranged: () => ov.raise(),
   });
   const extensions = new ExtensionStore({
     dir: path.join(userData, 'extensions'),
@@ -309,6 +319,7 @@ async function start(): Promise<void> {
       liveWindow()?.setTitle(nextTitle);
     }
     shellContents.send('shell:state', s);
+    ov.sync(s);
     if (s.focusAddress + s.focusShell !== lastFocus) {
       lastFocus = s.focusAddress + s.focusShell;
       if (mayTakeKeyboard()) shellContents.focus();
@@ -358,6 +369,7 @@ async function start(): Promise<void> {
   });
 
   const fromShell = (e: { sender: Electron.WebContents }): boolean => e.sender === shellContents;
+  const fromOverlay = (e: { sender: Electron.WebContents }): boolean => e.sender === ov.webContents;
   // Main-process backstop (D29): Chromium 156 / Electron 45 binds blink.mojom.BadgeService
   // unconditionally with no disable switch; clear app.dock if anything ever slips past renderer hooks.
   if (process.platform === 'darwin' && app.dock) {
@@ -384,6 +396,10 @@ async function start(): Promise<void> {
   let warmScheduled = false;
   const warmCountedMs = __E2E__ && arg('warm-counted-ms') ? Math.max(1, Number(arg('warm-counted-ms'))) : 30_000;
   ipcMain.on('shell:ready', (e) => {
+    if (fromOverlay(e)) {
+      ov.markReady();
+      return;
+    }
     if (!fromShell(e)) return;
     push();
     if (!warmScheduled) {
@@ -391,10 +407,19 @@ async function start(): Promise<void> {
       setTimeout(() => b.warmCounted(), warmCountedMs).unref();
     }
   });
+  ipcMain.on('overlay:size', (e, raw) => {
+    if (!fromOverlay(e) || !raw || typeof raw !== 'object') return;
+    const width = Number((raw as { width?: unknown }).width);
+    const height = Number((raw as { height?: unknown }).height);
+    if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) {
+      ov.setMeasuredSize({ width, height });
+    }
+  });
   ipcMain.on('shell:command', (e, raw) => {
-    if (!fromShell(e)) return;
+    if (!fromShell(e) && !fromOverlay(e)) return;
     const cmd = parseCommand(raw);
     if (!cmd) return log('shell', 'ignored a malformed command');
+    if (cmd.type === 'stage') ov.setStageRect(cmd.rect);
     void b.dispatch(cmd).catch((err: Error) => log('error', `command ${cmd.type} failed: ${err.stack ?? err}`));
   });
   ipcMain.on('shell:menu', (e, kind, id, at) => {
@@ -499,7 +524,11 @@ async function start(): Promise<void> {
     state.data.window = { ...w.getNormalBounds(), maximized: w.isMaximized() };
     state.touch();
   };
-  win.on('resized', saveBounds);
+  win.on('resize', () => ov.onWindowResize());
+  win.on('resized', () => {
+    saveBounds();
+    ov.onWindowResize();
+  });
   win.on('moved', saveBounds);
   win.on('close', (e) => {
     if (finished) return;
@@ -572,6 +601,7 @@ async function start(): Promise<void> {
       browser: b,
       engine: eng,
       shell: shellContents,
+      overlay: ov,
       state,
       config,
       agents,
@@ -773,6 +803,8 @@ async function quit(): Promise<void> {
       clearInterval(dockGuard);
       dockGuard = null;
     }
+    overlay?.destroy();
+    overlay = null;
     engine?.shutdown();
   } catch (e) {
     log('error', `while quitting: ${e instanceof Error ? e.stack : String(e)}`);

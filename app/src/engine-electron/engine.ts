@@ -11,6 +11,7 @@ import { BaseWindow, BrowserWindow, WebContentsView, screen as electronScreen, d
 import type { ActionState, ContextMenuInfo, DebugChannel, DownloadState, Engine, EngineDownload, EngineEvents, EngineView, ExtensionHandle, GuardStop, NavState, PageFacts, Partition, PartitionOptions, Rect, SessionItems, SignInRequest, SleepSnapshot, ViewEvents, ViewGuard } from '../engine/engine.ts';
 import { hostOf, isAllowedUrl } from '../core/address.ts';
 import { mayVisit, siteAllowed } from '../core/sites.ts';
+import { evaluateSiteFenceRequest } from '../core/site-fence.ts';
 import { clampBadge, TrailingBadgeLimiter } from '../core/counts.ts';
 import { clampVolume, isMediaAction, sanitizeReport, TrailingMediaLimiter, type MediaAction, type MediaReport } from '../core/media.ts';
 import { errorName, isPrivateCertServer, maySetAside, secureServerOf, serverOf } from '../core/certificates.ts';
@@ -55,6 +56,9 @@ export type ElectronEngineOptions = {
   // The user agent that names Bulkhead, and which pages are told it instead of Chrome's
   // (core/user-agent.ts). Without it every page is told Chrome's.
   ownName?: { userAgent: string; to: (url: string) => boolean };
+  // Called whenever arrange() attaches or updates native child views in the main window so
+  // main-owned topmost overlays (notices, site prompts) stay strictly above page WebContentsViews.
+  onArranged?: () => void;
 };
 
 // What the engine keeps about one tab's page load in flight, to name Bulkhead to the right pages.
@@ -81,6 +85,11 @@ type PendingSignIn = {
   callback: (user?: string, password?: string) => void;
 };
 
+type InternalFetchEntry = {
+  view: ElectronView;
+  fallbackSites: readonly string[] | null;
+};
+
 type PartitionRecord = Partition & {
   session: Session;
   options: PartitionOptions;
@@ -95,6 +104,11 @@ type PartitionRecord = Partition & {
   strict: Map<string, boolean>;
   // Uploads in flight, by request.
   uploading: Map<number, ElectronView>;
+  // In-flight browser-internal session.fetch owners keyed by initial URL (FIFO) and bound by
+  // Chromium request ID across redirect hops so un-warped favicons never trigger H6 while
+  // site-fenced views' favicons stay strictly inside their owning guard's sites.
+  internalFetches: Map<string, InternalFetchEntry[]>;
+  internalFetchById: Map<number, InternalFetchEntry>;
   // Resolves when the partition may load pages: after an incognito wipe and proxy setup.
   ready: Promise<void>;
 };
@@ -128,9 +142,7 @@ const roundRect = (r: Rect): Rect => ({ x: Math.round(r.x), y: Math.round(r.y), 
 
 /* ---------- a page in an agent's hands ---------- */
 
-// The kinds of request a held page may only send to its sites. Pictures, scripts, styles and
-// fonts may still come from anywhere, so pages that use CDNs work (architecture, "Allowed sites").
-const GUARDED_REQUESTS = new Set(['mainFrame', 'subFrame', 'xhr', 'webSocket', 'ping', 'cspReport', 'object', 'other']);
+// Guarded request types for held pages live in core/site-fence.ts.
 
 // Where a held page may go. A data: page inside a frame is the embedding page's own writing, and
 // what it asks for is still checked; as a page of its own it is nothing an agent needs.
@@ -562,6 +574,8 @@ export class ElectronEngine implements Engine {
   private readonly partitions = new Map<string, PartitionRecord>();
   private readonly bySession = new WeakMap<Session, PartitionRecord>();
   private readonly views = new Map<number, ElectronView>();
+  // User-opened popup BrowserWindow webContentsId -> owning view (so un-guarded OAuth/SSO popups never fall into H6).
+  private readonly popupOwners = new Map<number, ElectronView>();
   // Spaces currently concealed by Privacy Lock: permission prompts, JS dialogs, print sheets, and
   // sized popup windows are suppressed while hidden; existing popups are hidden and restored on unlock.
   private readonly hiddenSpaces = new Set<string>();
@@ -853,6 +867,8 @@ export class ElectronEngine implements Engine {
       overridden: new Set(),
       strict: new Map(),
       uploading: new Map(),
+      internalFetches: new Map(),
+      internalFetchById: new Map(),
       ready: Promise.resolve(),
     };
     this.partitions.set(spaceId, rec);
@@ -976,15 +992,16 @@ export class ElectronEngine implements Engine {
     // Uploads: a request that sends a file or a large body is watched from start to finish.
     this.watchRequests(rec);
     const uploading = rec.uploading;
-    const uploaded = (details: { id: number }): void => {
+    const finished = (details: { id: number }): void => {
+      rec.internalFetchById.delete(details.id);
       const v = uploading.get(details.id);
       if (!v) return;
       uploading.delete(details.id);
       v.uploads = Math.max(0, v.uploads - 1);
       if (v.uploads === 0 && !v.isDestroyed()) v.emit('uploading', false);
     };
-    ses.webRequest.onCompleted(UPLOAD_FILTER, uploaded);
-    ses.webRequest.onErrorOccurred(UPLOAD_FILTER, uploaded);
+    ses.webRequest.onCompleted({ urls: ['<all_urls>'] }, finished);
+    ses.webRequest.onErrorOccurred({ urls: ['<all_urls>'] }, finished);
     // Screen sharing: macOS's own picker chooses what's shared, so a page never sees a list of
     // your windows. Before macOS 15 there is no such picker, and the whole main screen is offered.
     ses.setDisplayMediaRequestHandler(
@@ -1048,25 +1065,64 @@ export class ElectronEngine implements Engine {
     return out;
   }
 
-  private outside(rec: PartitionRecord, details: { url: string; resourceType: string; webContentsId?: number }): boolean {
+  private outside(rec: PartitionRecord, details: Electron.OnBeforeRequestListenerDetails): boolean {
     const v = details.webContentsId === undefined ? undefined : this.views.get(details.webContentsId);
-    if (v) {
-      if (v.guard && details.resourceType === 'mainFrame' && /^(?:blob|data|filesystem):/i.test(details.url)) {
-        this.stopped(v, 'navigation', details.url, 'page');
-        return true;
-      }
-      const sites = v.guard?.sites;
-      if (!sites || !GUARDED_REQUESTS.has(details.resourceType) || siteAllowed(sites, details.url)) return false;
-      this.stopped(v, 'request', details.url, details.resourceType);
-      return true;
+    const popupOwner = !v && details.webContentsId !== undefined ? this.popupOwners.get(details.webContentsId) : undefined;
+    const held = v ? [] : this.heldViewsOfSpace(rec.spaceId);
+    let webContentsUrl: string | undefined;
+    if (!v && !popupOwner && details.webContents) {
+      try {
+        if (!details.webContents.isDestroyed()) webContentsUrl = details.webContents.getURL();
+      } catch {}
     }
-    // H6: Unattributed requests (ServiceWorker / SharedWorker) in a space that has a site-fenced
-    // lent page are strictly fenced to the union of active held site lists.
-    const held = this.heldViewsOfSpace(rec.spaceId);
-    if (!held.length) return false;
-    const unionSites = [...new Set(held.flatMap((hv) => hv.guard?.sites ?? []))];
-    if (siteAllowed(unionSites, details.url)) return false;
-    for (const hv of held) this.stopped(hv, 'request', details.url, `worker:${details.resourceType}`);
+    let frameUrl: string | undefined;
+    if (!v && !popupOwner && details.frame) {
+      try {
+        frameUrl = details.frame.url;
+      } catch {}
+    }
+    let internalOwnerView: ElectronView | null = null;
+    let internalFetchOwner: { id: string; sites: readonly string[] | null } | null = null;
+    if (details.webContentsId === undefined) {
+      let entry = rec.internalFetchById.get(details.id);
+      const noInitiator = (!details.initiatorOrigin || details.initiatorOrigin === 'null') && !details.referrer;
+      if (!entry && noInitiator) {
+        const queue = rec.internalFetches.get(details.url);
+        if (queue && queue.length > 0) {
+          entry = queue.shift()!;
+          if (!queue.length) rec.internalFetches.delete(details.url);
+          rec.internalFetchById.set(details.id, entry);
+        }
+      }
+      if (entry) {
+        internalOwnerView = entry.view;
+        const sites = entry.view.isDestroyed() ? entry.fallbackSites : (entry.view.guard?.sites ?? null);
+        internalFetchOwner = { id: String(entry.view.id), sites };
+      }
+    }
+    const decision = evaluateSiteFenceRequest({
+      url: details.url,
+      resourceType: details.resourceType,
+      webContentsId: details.webContentsId,
+      initiatorOrigin: details.initiatorOrigin,
+      referrer: details.referrer,
+      webContentsUrl,
+      frameUrl,
+      view: v ? { id: String(v.id), guarded: Boolean(v.guard), sites: v.guard?.sites ?? null } : null,
+      popupOwner: popupOwner && !popupOwner.isDestroyed() ? { id: String(popupOwner.id), sites: popupOwner.guard?.sites ?? null } : null,
+      internalFetchOwner,
+      held: held.map((hv) => ({ id: String(hv.id), sites: hv.guard?.sites ?? [] })),
+    });
+    if (!decision.block) return false;
+    const byId = new Map<string, ElectronView>();
+    if (v) byId.set(String(v.id), v);
+    if (popupOwner && !popupOwner.isDestroyed()) byId.set(String(popupOwner.id), popupOwner);
+    if (internalOwnerView && !internalOwnerView.isDestroyed()) byId.set(String(internalOwnerView.id), internalOwnerView);
+    for (const hv of held) byId.set(String(hv.id), hv);
+    for (const id of decision.targets) {
+      const target = byId.get(id);
+      if (target) this.stopped(target, decision.what, details.url, decision.detail);
+    }
     return true;
   }
 
@@ -1590,9 +1646,13 @@ export class ElectronEngine implements Engine {
             cwc.on('did-navigate', () => syncTitle(cwc.getTitle()));
             cwc.on('did-navigate-in-page', () => syncTitle(cwc.getTitle()));
             owner.windows.add(child);
+            const popupWcId = cwc.id;
+            this.popupOwners.set(popupWcId, owner);
+            cwc.once('destroyed', () => this.popupOwners.delete(popupWcId));
             child.once('closed', () => {
               owner.windows.delete(child);
               this.hiddenPopups.delete(child);
+              this.popupOwners.delete(popupWcId);
             });
             this.suppressHiddenDialogs(cwc, rec.spaceId);
             rec.extensions.registerTab(cwc);
@@ -1623,23 +1683,91 @@ export class ElectronEngine implements Engine {
     });
   }
 
+  // Browser-internal fetch through a space's session (e.g. favicons), attributed to its owning
+  // view across redirect hops by Chromium request ID so un-warped favicons never trigger H6 while
+  // fenced views' favicons stay strictly inside their guard sites.
+  private async fetchInternal(rec: PartitionRecord, owner: ElectronView, url: string, init?: RequestInit): Promise<Response> {
+    const entry: InternalFetchEntry = { view: owner, fallbackSites: owner.guard?.sites ?? null };
+    const queue = rec.internalFetches.get(url);
+    if (queue) queue.push(entry);
+    else rec.internalFetches.set(url, [entry]);
+    try {
+      return await rec.session.fetch(url, init);
+    } finally {
+      const cur = rec.internalFetches.get(url);
+      if (cur) {
+        const idx = cur.indexOf(entry);
+        if (idx >= 0) cur.splice(idx, 1);
+        if (!cur.length) rec.internalFetches.delete(url);
+      }
+    }
+  }
+
+  private async decodeFavicon(res: Response): Promise<string | null> {
+    const type = (res.headers.get('content-type') ?? '').split(';')[0]!.trim();
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!res.ok || buf.length === 0 || buf.length > 512 * 1024) return null;
+    const img = nativeImage.createFromBuffer(buf);
+    if (!img.isEmpty()) return `data:image/png;base64,${img.resize({ width: 32, height: 32, quality: 'best' }).toPNG().toString('base64')}`;
+    if (buf.length <= 24 * 1024 && /^image\/(x-icon|vnd\.microsoft\.icon|svg\+xml|gif|webp)$/.test(type)) {
+      return `data:${type};base64,${buf.toString('base64')}`;
+    }
+    return null;
+  }
+
+  // Fetches a favicon for a site-fenced view by validating the initial URL and every redirect hop
+  // against the view's live guard.sites before any out-of-fence request can leave the browser.
+  private async fetchFaviconFenced(rec: PartitionRecord, v: ElectronView, initialUrl: string): Promise<string | null> {
+    let current = initialUrl;
+    const MAX_REDIRECTS = 5;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      if (v.isDestroyed()) return null;
+      const sites = v.guard?.sites ?? null;
+      if (sites && !siteAllowed(sites, current)) {
+        this.stopped(v, 'request', current, 'favicon');
+        return null;
+      }
+      let res: Response;
+      try {
+        res = await this.fetchInternal(rec, v, current, { redirect: 'manual' });
+      } catch {
+        return null;
+      }
+      if (res.type === 'opaqueredirect') return null;
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        if (!loc || hop === MAX_REDIRECTS) return null;
+        let next: string;
+        try {
+          next = new URL(loc, current).href;
+        } catch {
+          return null;
+        }
+        if (!/^https?:/i.test(next)) return null;
+        current = next;
+        continue;
+      }
+      return await this.decodeFavicon(res);
+    }
+    return null;
+  }
+
   // A site's icon, fetched through the space's own session so the request carries that identity
   // and no other, and shrunk so a hundred tabs' icons stay small in the saved state.
   private async favicon(rec: PartitionRecord, v: ElectronView, urls: string[]): Promise<void> {
     const url = urls.find((u) => /^https?:/i.test(u));
-    if (!url) return;
+    if (!url || v.isDestroyed()) return;
+    if (v.guard?.sites) {
+      const data = await this.fetchFaviconFenced(rec, v, url);
+      if (!v.isDestroyed()) v.emit('favicon', data);
+      return;
+    }
     const key = `${rec.spaceId} ${url}`;
     if (!this.favicons.has(key)) {
       let data: string | null = null;
       try {
-        const res = await rec.session.fetch(url);
-        const type = (res.headers.get('content-type') ?? '').split(';')[0]!.trim();
-        const buf = Buffer.from(await res.arrayBuffer());
-        if (res.ok && buf.length > 0 && buf.length <= 512 * 1024) {
-          const img = nativeImage.createFromBuffer(buf);
-          if (!img.isEmpty()) data = `data:image/png;base64,${img.resize({ width: 32, height: 32, quality: 'best' }).toPNG().toString('base64')}`;
-          else if (buf.length <= 24 * 1024 && /^image\/(x-icon|vnd\.microsoft\.icon|svg\+xml|gif|webp)$/.test(type)) data = `data:${type};base64,${buf.toString('base64')}`;
-        }
+        const res = await this.fetchInternal(rec, v, url);
+        data = await this.decodeFavicon(res);
       } catch {}
       if (this.favicons.size > 500) this.favicons.clear();
       this.favicons.set(key, data);
@@ -1685,6 +1813,7 @@ export class ElectronEngine implements Engine {
       v.coverShown = false;
     }
     this.tidyAside();
+    if (v.shown || v.coverShown) this.opts.onArranged?.();
   }
 
   // The window held pages are set aside in. It is never shown, can't take the keyboard or a
@@ -2152,35 +2281,48 @@ export class ElectronEngine implements Engine {
     const entries = snap.entries.map((e) => ({ url: e.url, title: e.title, ...(e.pageState ? { pageState: e.pageState } : {}) }));
     const index = Math.min(Math.max(0, snap.index), Math.max(0, entries.length - 1));
     const targetUrl = entries[index]?.url || snap.url;
+    const hasAllowedTarget = Boolean(targetUrl && isAllowedUrl(targetUrl));
     const simpleLoad = entries.length <= 1 && !entries[0]?.pageState;
+    if (!hasAllowedTarget) {
+      v.pendingSession = null;
+      queueMicrotask(() => {
+        if (!v.isDestroyed()) v.emit('loading', false);
+      });
+      return v;
+    }
     void rec.ready
       .then(async () => {
         if (v.wc.isDestroyed()) return;
         if (simpleLoad) {
-          if (targetUrl && isAllowedUrl(targetUrl)) await v.wc.loadURL(targetUrl);
+          await v.wc.loadURL(targetUrl);
           return;
         }
+        let restoreDone = false;
         let committed = false;
         let failed = false;
         let recovered = false;
+        let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
         const cleanup = (): void => {
+          if (fallbackTimer) {
+            clearTimeout(fallbackTimer);
+            fallbackTimer = null;
+          }
           if (v.wc.isDestroyed()) return;
           v.wc.off('did-navigate', onNavigate);
-          v.wc.off('did-finish-load', onFinish);
+          v.wc.off('dom-ready', onDomReady);
           v.wc.off('did-fail-load', onFail);
           v.wc.off('did-stop-loading', onStop);
           v.wc.off('destroyed', cleanup);
         };
-        const recover = (): void => {
+        const recover = (reason: string): void => {
           if (recovered || committed || failed || v.wc.isDestroyed()) return;
           recovered = true;
           cleanup();
-          const cur = v.wc.getURL();
-          if (v.wc.navigationHistory.length() > 0 && cur && cur !== 'about:blank') {
-            v.wc.reload();
-          } else if (targetUrl && isAllowedUrl(targetUrl)) {
-            void v.wc.loadURL(targetUrl).catch(() => {});
-          }
+          this.log('engine', `wake restore did not commit (${reason}), falling back to loadURL`);
+          void v.wc.loadURL(targetUrl).catch((err: Error) => {
+            this.log('engine', `wake fallback loadURL failed: ${err.message}`);
+            if (!v.wc.isDestroyed() && !v.wc.isLoading()) v.emit('loading', false);
+          });
         };
         const onNavigate = (_e: unknown, url: string): void => {
           if (url && url !== 'about:blank') {
@@ -2188,7 +2330,7 @@ export class ElectronEngine implements Engine {
             cleanup();
           }
         };
-        const onFinish = (): void => {
+        const onDomReady = (): void => {
           const cur = v.wc.getURL();
           if (cur && cur !== 'about:blank') {
             committed = true;
@@ -2202,33 +2344,41 @@ export class ElectronEngine implements Engine {
           }
         };
         const onStop = (): void => {
-          if (!committed && !failed) recover();
+          if (restoreDone && !committed && !failed) recover('stopped without commit');
         };
         v.wc.on('did-navigate', onNavigate);
-        v.wc.on('did-finish-load', onFinish);
+        v.wc.on('dom-ready', onDomReady);
         v.wc.on('did-fail-load', onFail);
+        v.wc.on('did-stop-loading', onStop);
         v.wc.on('destroyed', cleanup);
         try {
           await v.wc.navigationHistory.restore({ entries, index });
         } catch (e) {
           cleanup();
           this.log('engine', `wake restore failed, falling back to loadURL: ${(e as Error).message}`);
-          if (!v.wc.isDestroyed() && targetUrl && isAllowedUrl(targetUrl)) await v.wc.loadURL(targetUrl);
+          if (!v.wc.isDestroyed()) await v.wc.loadURL(targetUrl);
           return;
         }
+        restoreDone = true;
         if (v.wc.isDestroyed() || committed || failed) {
           cleanup();
           return;
         }
         if (!v.wc.isLoading()) {
-          recover();
+          recover('idle without commit');
         } else {
-          // Restore started loading asynchronously; if loading stops without committing a real page
-          // or reporting a real error, trigger one recovery reload/loadURL.
-          v.wc.once('did-stop-loading', onStop);
+          // Restore started loading asynchronously; if it stalls without committing a real
+          // document or reporting a real error, force loadURL(targetUrl) so the page never hangs blank.
+          fallbackTimer = setTimeout(() => {
+            if (!committed && !failed && !v.wc.isDestroyed()) recover('timeout without commit');
+          }, 4000);
+          fallbackTimer.unref();
         }
       })
-      .catch((e: Error) => this.log('engine', `wake failed: ${e.message}`))
+      .catch((e: Error) => {
+        this.log('engine', `wake failed: ${e.message}`);
+        if (!v.wc.isDestroyed() && !v.wc.isLoading()) v.emit('loading', false);
+      })
       .finally(() => {
         v.pendingSession = null;
       });

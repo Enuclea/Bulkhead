@@ -508,6 +508,12 @@ export function installMenus(deps: MenuDeps) {
       { label: 'Copy Address', enabled: web, click: () => void clipboard.writeText(info.url).catch(() => {}) },
       sep,
       { label: isTab ? 'Close Tab' : 'Close App Page', click: run({ type: 'close-item', id }) },
+      ...(isTab
+        ? [
+            { label: 'Close Tabs to the Right', enabled: browser.closeableTabsRightCount(id) > 0, click: run({ type: 'close-tabs-right', id }) },
+            { label: 'Close All Tabs', enabled: browser.closeableTabsCount(info.spaceId) > 0, click: run({ type: 'close-all-tabs', id }) },
+          ]
+        : []),
     ];
   }
 
@@ -702,12 +708,46 @@ export function installMenus(deps: MenuDeps) {
   }
 
   function groupMenu(id: string): MenuItemConstructorOptions[] {
+    const state = browser.shellState();
+    const g = state.rail.find((r) => r.kind === 'group' && r.id === id);
+    if (!g || g.kind !== 'group') return [];
+    const locked = Boolean(state.privacyLock);
+    const assigned = new Set((g.templates ?? []).map((t) => t.id));
+    const templates = browser.templates();
+    const windowLabel = g.recentWindow || '24h';
     return [
-      { label: 'Rename…', click: () => deps.edit('group', id) },
-      { label: 'New Space Here…', click: () => deps.edit('new-space', id) },
+      { label: 'Rename…', enabled: !locked, click: () => deps.edit('group', id) },
+      { label: 'New Space Here…', enabled: !locked, click: () => deps.edit('new-space', id) },
+      sep,
+      {
+        label: g.pinned ? 'Unpin section' : 'Pin section to top',
+        enabled: !locked,
+        click: run({ type: 'set-group-pinned', id, pinned: !g.pinned }),
+      },
+      {
+        label: `Search mode (${windowLabel} active list)`,
+        type: 'checkbox',
+        checked: Boolean(g.search),
+        enabled: !locked,
+        click: run({ type: 'set-group-search', id, search: !g.search }),
+      },
+      {
+        label: 'Group templates',
+        enabled: !locked,
+        submenu: templates.length
+          ? templates.map((t): MenuItemConstructorOptions => ({
+              label: t.name,
+              type: 'checkbox',
+              checked: assigned.has(t.id),
+              icon: templateIcon(),
+              click: run({ type: 'set-group-template', id, template: t.id, on: !assigned.has(t.id) }),
+            }))
+          : [{ label: 'No templates defined yet', enabled: false }],
+      },
+      sep,
       arrangeItem(),
       sep,
-      { label: 'Remove Group (keeps its spaces)', click: run({ type: 'remove-group', id }) },
+      { label: 'Remove Group (keeps its spaces)', enabled: !locked, click: run({ type: 'remove-group', id }) },
     ];
   }
 

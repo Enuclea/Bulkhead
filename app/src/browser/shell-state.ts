@@ -36,13 +36,29 @@ export type RailSpace = {
   hideCompanion: boolean;
   privacyLockExempt: boolean;
   tabs: number;
+  // Runtime working-set flags for Searchable Groups (computed authoritatively in main process).
+  lent?: boolean;
+  inWorkingSet?: boolean;
+  lastUsedAt?: number | null;
   // Set on the temporary 30-day Ghosted holding Space created by Import & Migrate.
   ghostedExpiresAt?: string | null;
   ghostedCount?: number;
 };
 
+export type RailGroupTemplateRef = { id: string; name: string };
+
 export type RailItem =
-  | { kind: 'group'; id: string; name: string; collapsed: boolean; spaces: RailSpace[] }
+  | {
+      kind: 'group';
+      id: string;
+      name: string;
+      collapsed: boolean;
+      pinned?: boolean;
+      search?: boolean;
+      recentWindow?: string;
+      templates?: RailGroupTemplateRef[];
+      spaces: RailSpace[];
+    }
   | { kind: 'separator'; id: string }
   | { kind: 'spaces'; spaces: RailSpace[] };
 
@@ -532,6 +548,8 @@ export type Command =
   | { type: 'open-app'; id: string }
   | { type: 'new-tab'; url?: string }
   | { type: 'close-item'; id?: string }
+  | { type: 'close-tabs-right'; id: string }
+  | { type: 'close-all-tabs'; id?: string; space?: string }
   | { type: 'navigate'; input: string }
   | { type: 'back' }
   | { type: 'forward' }
@@ -565,6 +583,9 @@ export type Command =
   | { type: 'add-group'; name: string }
   | { type: 'rename-group'; id: string; name: string }
   | { type: 'toggle-group'; id: string }
+  | { type: 'set-group-pinned'; id: string; pinned: boolean }
+  | { type: 'set-group-search'; id: string; search: boolean }
+  | { type: 'set-group-template'; id: string; template: string; on: boolean }
   | { type: 'remove-group'; id: string }
   | { type: 'add-separator' }
   | { type: 'remove-separator'; id: string }
@@ -724,6 +745,8 @@ const SPEC: Record<Command['type'], Record<string, Field>> = {
   'open-app': { id: 'string' },
   'new-tab': { url: 'string?' },
   'close-item': { id: 'string?' },
+  'close-tabs-right': { id: 'string' },
+  'close-all-tabs': { id: 'string?', space: 'string?' },
   navigate: { input: 'string' },
   back: {},
   forward: {},
@@ -754,6 +777,9 @@ const SPEC: Record<Command['type'], Record<string, Field>> = {
   'add-group': { name: 'string' },
   'rename-group': { id: 'string', name: 'string' },
   'toggle-group': { id: 'string' },
+  'set-group-pinned': { id: 'string', pinned: 'boolean' },
+  'set-group-search': { id: 'string', search: 'boolean' },
+  'set-group-template': { id: 'string', template: 'string', on: 'boolean' },
   'remove-group': { id: 'string' },
   'add-separator': {},
   'remove-separator': { id: 'string' },

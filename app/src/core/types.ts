@@ -151,7 +151,19 @@ export type TemplateDef = { id: string; version?: number; name: string; apps: Ap
 // An earlier state of a template, as found in the config's history.
 export type TemplateVersion = { version: number; name: string; apps: AppDef[]; savedAt: string };
 
-export type GroupDef = { id: string; name: string; collapsed?: boolean };
+export type GroupDef = {
+  id: string;
+  name: string;
+  collapsed?: boolean;
+  // Anchored in Zone 1 at the top of the Space Rail.
+  pinned?: boolean;
+  // Directory/search mode: idle view shows only the active/recent working set.
+  search?: boolean;
+  // Duration string (e.g. "24h", "7d") controlling recency in search mode; defaults to "24h".
+  recent_window?: string;
+  // Template IDs automatically attached to Spaces created in or moved into this group.
+  templates?: string[];
+};
 
 // The rail is an explicit list: what you see is what's saved. The agent area isn't in it: it is
 // always drawn last, from `agents:` and from what's lent.

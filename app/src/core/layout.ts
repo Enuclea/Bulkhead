@@ -101,11 +101,29 @@ function insertIntoRail(rail: RailEntry[], spaceId: string, place: Place): RailE
   return out;
 }
 
+// Additively attaches any valid group templates onto `space` (never strips existing templates).
+function inheritGroupTemplates(config: Config, spaceId: string): void {
+  const dest = config.rail.find((e) => isGroupEntry(e) && e.spaces.includes(spaceId));
+  if (!dest || !isGroupEntry(dest) || !dest.group.templates?.length) return;
+  const space = config.spaces.find((s) => s.id === spaceId);
+  if (!space) return;
+  const knownTemplates = new Set((config.templates ?? []).map((t) => t.id));
+  const existing = space.templates ? [...space.templates] : [];
+  let changed = false;
+  for (const tid of dest.group.templates) {
+    if (!knownTemplates.has(tid) || existing.includes(tid)) continue;
+    existing.push(tid);
+    changed = true;
+  }
+  if (changed) space.templates = existing;
+}
+
 export function addSpace(config: Config, space: SpaceDef, place: Place = { end: true }): Config {
   if (spaceById(config, space.id)) throw new Error(`a space with id ${space.id} already exists`);
   const next = clone(config);
   next.spaces.push(space);
   next.rail = insertIntoRail(next.rail, space.id, place);
+  inheritGroupTemplates(next, space.id);
   return next;
 }
 
@@ -137,6 +155,7 @@ export function moveSpace(config: Config, id: string, place: Place): Config {
   if ('before' in place && place.before === id) return config;
   const next = clone(config);
   next.rail = insertIntoRail(removeFromRail(next.rail, id), id, place);
+  inheritGroupTemplates(next, id);
   return next;
 }
 
@@ -151,6 +170,20 @@ export function updateGroup(config: Config, id: string, patch: Partial<Omit<Grou
   const entry = next.rail.find((e) => isGroupEntry(e) && e.group.id === id);
   if (!entry || !isGroupEntry(entry)) throw new Error(`no group ${id}`);
   Object.assign(entry.group, patch);
+  for (const k of Object.keys(patch) as (keyof typeof patch)[]) if (patch[k] === undefined) delete (entry.group as Record<string, unknown>)[k];
+  return next;
+}
+
+// Assigns or unassigns a default template on a rail group.
+export function setGroupTemplate(config: Config, groupId: string, templateId: string, on: boolean): Config {
+  if (on && !config.templates?.some((t) => t.id === templateId)) throw new Error(`no template ${templateId}`);
+  const next = clone(config);
+  const entry = next.rail.find((e) => isGroupEntry(e) && e.group.id === groupId);
+  if (!entry || !isGroupEntry(entry)) throw new Error(`no group ${groupId}`);
+  const list = (entry.group.templates ?? []).filter((t) => t !== templateId);
+  if (on) list.push(templateId);
+  if (list.length) entry.group.templates = list;
+  else delete entry.group.templates;
   return next;
 }
 
@@ -553,6 +586,11 @@ export function removeTemplate(config: Config, templateId: string): Config {
     space.templates = space.templates.filter((t) => t !== templateId);
     if (!space.templates.length) delete space.templates;
     setBarOrder(next, space, barOrder(next, space));
+  }
+  for (const entry of next.rail) {
+    if (!isGroupEntry(entry) || !entry.group.templates) continue;
+    entry.group.templates = entry.group.templates.filter((t) => t !== templateId);
+    if (!entry.group.templates.length) delete entry.group.templates;
   }
   return next;
 }

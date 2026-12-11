@@ -65,6 +65,9 @@ export type SavedState = {
   // Agents on this Mac: agent id → the hash of its token. The token itself is shown once, when
   // it's made, and is kept nowhere here.
   tokens?: Record<string, SavedToken>;
+  // Runtime last-used timestamps per Space ID (epoch ms) for Searchable Group 24h working sets.
+  // Stored in state.json (never in bulkhead.config.yaml) so switching spaces never rewrites YAML.
+  spaceLastUsedAt?: Record<string, number>;
   // MCP: whether agents can connect at all, and the networks Bulkhead listens on for them
   // (core/listen.ts). Here and not in the config, beside the tokens and the pairings: a config
   // that is imported or shared can't turn MCP on, or have it listen somewhere new.

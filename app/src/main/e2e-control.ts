@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
+import path from 'node:path';
 import type { Browser } from '../browser/browser.ts';
 import type { StateStore } from '../browser/state.ts';
 import { parseCommand } from '../browser/shell-state.ts';
@@ -15,6 +16,7 @@ import { listenPlan, presentNetworks, type ListenNetwork, type Present } from '.
 import type { ElectronEngine } from '../engine-electron/engine.ts';
 import type { AgentServices } from './agents.ts';
 import { memoryReport } from './footprint.ts';
+import type { OverlayController } from './overlay.ts';
 import { autoAnswer } from './ui.ts';
 
 type Deps = {
@@ -23,6 +25,7 @@ type Deps = {
   browser: Browser;
   engine: ElectronEngine;
   shell: WebContents;
+  overlay: OverlayController;
   state: StateStore;
   config: ConfigStore;
   agents: AgentServices | null;
@@ -86,8 +89,77 @@ export async function startControl(deps: Deps): Promise<void> {
       await browser.settle();
       return true;
     },
-    // Runs in the shell UI: how the test clicks what a person would click.
+    // Runs strictly in the shell UI (use evalOverlay to inspect the floating overlay view).
     evalShell: ({ js }) => shell.executeJavaScript(String(js), true),
+    evalOverlay: ({ js }) => deps.overlay.webContents.executeJavaScript(String(js), true),
+    overlayInfo: () => deps.overlay.info(),
+    captureWindow: async ({ file }) => {
+      const win = BrowserWindow.fromWebContents(shell);
+      if (!win || win.isDestroyed()) return false;
+      const outFile = String(file);
+      fs.mkdirSync(path.dirname(outFile), { recursive: true });
+      const content = win.getContentBounds();
+      const baseImg = await shell.capturePage();
+      const layers: { dataUrl: string; x: number; y: number; width: number; height: number }[] = [
+        { dataUrl: baseImg.toDataURL(), x: 0, y: 0, width: content.width, height: content.height },
+      ];
+      for (const child of win.contentView.children) {
+        const wc = (child as { webContents?: WebContents }).webContents;
+        if (!wc || wc.isDestroyed()) continue;
+        const b = child.getBounds();
+        if (b.width <= 0 || b.height <= 0) continue;
+        let dataUrl: string | null = null;
+        try {
+          const img = await wc.capturePage();
+          if (!img.isEmpty()) dataUrl = img.toDataURL();
+        } catch {}
+        if (!dataUrl) {
+          // On inactive / screen-locked macOS displays, child WebContentsView.capturePage() can
+          // throw UnknownVizError; CDP Page.captureScreenshot composites cleanly with alpha.
+          const dbg = wc.debugger;
+          const wasAttached = dbg.isAttached();
+          try {
+            if (!wasAttached) dbg.attach('1.3');
+            const isOverlay = wc === deps.overlay.webContents;
+            const shot = (await dbg.sendCommand('Page.captureScreenshot', {
+              format: 'png',
+              ...(isOverlay ? { omitBackground: true } : {}),
+            })) as { data?: string };
+            if (shot?.data) dataUrl = `data:image/png;base64,${shot.data}`;
+          } catch {} finally {
+            if (!wasAttached && dbg.isAttached()) {
+              try {
+                dbg.detach();
+              } catch {}
+            }
+          }
+        }
+        if (dataUrl) layers.push({ dataUrl, x: b.x, y: b.y, width: b.width, height: b.height });
+      }
+      const compositeUrl = await shell.executeJavaScript(
+        `(async (w, h, layers) => {
+          const dpr = Math.min(2, window.devicePixelRatio || 1);
+          const c = document.createElement('canvas');
+          c.width = Math.round(w * dpr);
+          c.height = Math.round(h * dpr);
+          const ctx = c.getContext('2d');
+          ctx.scale(dpr, dpr);
+          for (const l of layers) {
+            const img = await new Promise((res, rej) => {
+              const i = new Image();
+              i.onload = () => res(i);
+              i.onerror = rej;
+              i.src = l.dataUrl;
+            });
+            ctx.drawImage(img, l.x, l.y, l.width, l.height);
+          }
+          return c.toDataURL('image/png');
+        })(${content.width}, ${content.height}, ${JSON.stringify(layers)})`,
+      );
+      const b64 = String(compositeUrl).replace(/^data:image\/png;base64,/, '');
+      fs.writeFileSync(outFile, Buffer.from(b64, 'base64'));
+      return { width: content.width, height: content.height, layers: layers.length };
+    },
     // Runs in a page. A frozen page never answers, so refuse instead of hanging.
     evalItem: ({ id, js, gesture }) => {
       const info = browser.info(String(id));
@@ -172,7 +244,7 @@ export async function startControl(deps: Deps): Promise<void> {
         return false;
       }
     },
-    memory: () => memoryReport(app.getAppMetrics(), new Map([[shell.getOSProcessId(), 'shell UI'], ...engine.processRoles()])),
+    memory: () => memoryReport(app.getAppMetrics(), new Map([[shell.getOSProcessId(), 'shell UI'], [deps.overlay.webContents.getOSProcessId(), 'overlay UI'], ...engine.processRoles()])),
     sessions: () => engine.bridgeStats(),
     answer: ({ confirm, permission, downloads, clipboard }) => {
       autoAnswer.confirm = typeof confirm === 'boolean' ? confirm : null;

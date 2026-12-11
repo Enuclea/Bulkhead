@@ -13,7 +13,9 @@ import { displayUrl, pastedText, validateAppUrl, validateTemplateAppUrl } from '
 import { cycleInlineAutocomplete, stepInlineAutocomplete, type InlineAutocompleteState } from '../core/autocomplete.ts';
 import { formatCount, type CountFrom } from '../core/counts.ts';
 import { PAGE_RADIUS } from '../core/frame.ts';
+import { shouldShowOverlay } from '../core/overlay-bounds.ts';
 import { POLICY_LABELS } from '../core/lifecycle.ts';
+import { hasExactSpaceName, matchesSpaceQuery } from '../core/rail-groups.ts';
 import { inkOn, tones } from '../core/tone.ts';
 import { isDataPngUri } from '../core/icon.ts';
 import { AGENT_MODES, MODE_LABELS, POLICY_NAMES, type AgentMode } from '../core/types.ts';
@@ -23,6 +25,8 @@ import { GHOST_SVG, ImportMigrate, type ImportMigrateApi } from './import-migrat
 type Api = {
   onState(fn: (state: ShellState) => void): void;
   onEdit(fn: (kind: string, id: string | null) => void): void;
+  onOverlayLimits?(fn: (limits: { maxWidth: number; maxHeight: number }) => void): void;
+  overlaySize?(size: { width: number; height: number }): void;
   ready(): void;
   send(command: Command): void;
   menu(kind: string, id: string | null, at: { x: number; y: number }): void;
@@ -31,6 +35,7 @@ type Api = {
 
 const api = (window as unknown as { bulkhead: Api }).bulkhead;
 const state = signal<ShellState | null>(null);
+const overlayLimits = signal<{ maxWidth: number; maxHeight: number }>({ maxWidth: 468, maxHeight: 520 });
 // What's being renamed or created in place: a space, a group or an app.
 const editing = signal<{ kind: string; id: string | null } | null>(null);
 const typing = signal<string | null>(null); // the address bar's text while it has the cursor
@@ -39,6 +44,20 @@ const copied = signal(false); // the Copy button on a screenshot's notice was ju
 const dragOver = signal<string | null>(null);
 const volPopOpen = signal(false);
 const dragKind = signal<string | null>(null);
+// Local renderer-only UI state for Searchable Groups (cleared immediately when Privacy Lock engages).
+const groupQueries = signal<Record<string, string>>({});
+const groupShowAll = signal<Record<string, boolean>>({});
+
+function clearGroupQuery(groupId: string): void {
+  if (!groupQueries.value[groupId]) return;
+  const next = { ...groupQueries.value };
+  delete next[groupId];
+  groupQueries.value = next;
+}
+
+function toggleGroupShowAll(groupId: string): void {
+  groupShowAll.value = { ...groupShowAll.value, [groupId]: !groupShowAll.value[groupId] };
+}
 
 const send = (command: Command): void => api.send(command);
 
@@ -287,7 +306,7 @@ const over = (key: string): string => (dragOver.value === key ? ` over k-${dragK
 
 /* ---------- rail ---------- */
 
-function SpaceRow({ s, tiles }: { s: RailSpace; tiles: boolean }) {
+function SpaceRow({ s, tiles, onSelect }: { s: RailSpace; tiles: boolean; onSelect?: () => void }) {
   const ed = editing.value;
   if (ed?.kind === 'space' && ed.id === s.id) {
     return (
@@ -311,7 +330,10 @@ function SpaceRow({ s, tiles }: { s: RailSpace; tiles: boolean }) {
           data-k={`space-${s.id}`}
           aria-current={s.active}
           title={tiles ? `${s.name} (${held} held · 30d hold)` : undefined}
-          onClick={() => send({ type: 'select-space', id: s.id })}
+          onClick={() => {
+          send({ type: 'select-space', id: s.id });
+          onSelect?.();
+        }}
           onContextMenu={menuAt('space', s.id)}
         >
           <span class="ico ghost-ico" dangerouslySetInnerHTML={{ __html: GHOST_SVG }} />
@@ -345,7 +367,10 @@ function SpaceRow({ s, tiles }: { s: RailSpace; tiles: boolean }) {
         title={tiles ? s.name : s.open ? undefined : `${s.name}: not opened yet this session`}
         draggable={arranging()}
         onDragStart={dragStart('space', s.id)}
-        onClick={() => send({ type: 'select-space', id: s.id })}
+        onClick={() => {
+          send({ type: 'select-space', id: s.id });
+          onSelect?.();
+        }}
         onDblClick={() => (editing.value = { kind: 'space', id: s.id })}
         onContextMenu={menuAt('space', s.id)}
       >
@@ -380,7 +405,7 @@ function NewSpace({ group }: { group: string | null }) {
   );
 }
 
-function RailEntry({ item, tiles }: { item: RailItem; tiles: boolean }) {
+function RailEntry({ item, tiles, locked, arrangingNow }: { item: RailItem; tiles: boolean; locked: boolean; arrangingNow: boolean }) {
   const ed = editing.value;
   if (item.kind === 'separator') {
     const key = `sep:${item.id}`;
@@ -397,9 +422,51 @@ function RailEntry({ item, tiles }: { item: RailItem; tiles: boolean }) {
       />
     );
   }
-  const rows = (spaces: RailSpace[], hidden: boolean) => spaces.filter((s) => !hidden || s.active).map((s) => <SpaceRow key={s.id} s={s} tiles={tiles} />);
+  const rows = (spaces: RailSpace[], hidden: boolean, onSelect?: () => void) =>
+    spaces.filter((s) => !hidden || s.active).map((s) => <SpaceRow key={s.id} s={s} tiles={tiles} onSelect={onSelect} />);
   if (item.kind === 'spaces') return <div class="rg-items">{rows(item.spaces, false)}</div>;
+
   const key = `group:${item.id}`;
+  const isSearch = Boolean(item.search);
+  const rawQuery = locked ? '' : (groupQueries.value[item.id] ?? '');
+  const trimmedQuery = rawQuery.trim();
+  const showAll = !locked && Boolean(groupShowAll.value[item.id]);
+  const templates = item.templates ?? [];
+
+  let shownSpaces = item.spaces;
+  let quietCount = 0;
+  let showCreate = false;
+  if (isSearch && !item.collapsed) {
+    if (locked) {
+      // Main process already restricted item.spaces to working-set ∩ (privacy_lock_exempt | kept).
+      shownSpaces = item.spaces;
+    } else if (arrangingNow) {
+      shownSpaces = item.spaces;
+    } else if (trimmedQuery) {
+      shownSpaces = item.spaces.filter((sp) => matchesSpaceQuery(sp, trimmedQuery));
+      showCreate = !hasExactSpaceName(item.spaces, trimmedQuery);
+    } else {
+      const activeSet = item.spaces.filter((sp) => sp.inWorkingSet !== false);
+      quietCount = item.spaces.length - activeSet.length;
+      shownSpaces = showAll ? item.spaces : activeSet;
+    }
+  }
+
+  const tplHint =
+    templates.length === 1
+      ? `with ${templates[0]!.name}`
+      : templates.length > 1
+        ? `with ${templates[0]!.name} +${templates.length - 1}`
+        : '';
+
+  const createInGroup = (): void => {
+    if (locked || !trimmedQuery) return;
+    send({ type: 'add-space', name: trimmedQuery, group: item.id });
+    clearGroupQuery(item.id);
+  };
+
+  const onSelectFromSearch = isSearch && trimmedQuery ? () => clearGroupQuery(item.id) : undefined;
+
   return (
     <>
       {ed?.kind === 'group' && ed.id === item.id ? (
@@ -413,8 +480,10 @@ function RailEntry({ item, tiles }: { item: RailItem; tiles: boolean }) {
         />
       ) : (
         <button
-          class={`rg-h${over(key)}`}
+          class={`rg-h${over(key)}${item.pinned ? ' pinned' : ''}`}
           data-k={`group-${item.id}`}
+          data-pinned={item.pinned ? 'true' : 'false'}
+          data-search={isSearch ? 'true' : 'false'}
           aria-expanded={!item.collapsed}
           draggable={arranging()}
           onDragStart={dragStart('rail', item.id)}
@@ -422,14 +491,85 @@ function RailEntry({ item, tiles }: { item: RailItem; tiles: boolean }) {
           onContextMenu={menuAt('group', item.id)}
           {...dropOn(key, { space: (id) => send({ type: 'move-space', id, group: item.id }), rail: (id) => send({ type: 'move-rail', id, before: item.id }) })}
         >
-          {item.name}
+          <span class="rg-h-l">
+            {item.pinned ? <Icon name="pin" cls="rg-pin" /> : null}
+            <span>{item.name}</span>
+          </span>
           <Icon name="chev" />
         </button>
       )}
-      <div class="rg-items">
-        {rows(item.spaces, item.collapsed)}
+      {isSearch && !item.collapsed ? (
+        <div class={`rg-search${locked ? ' disabled' : ''}`} data-k={`group-search-row-${item.id}`}>
+          <Icon name="search" cls="rg-search-i" />
+          <input
+            class="rg-search-in"
+            data-k={`group-search-${item.id}`}
+            type="text"
+            value={rawQuery}
+            disabled={locked}
+            placeholder={locked ? 'Search locked' : `Find in ${item.name}…`}
+            aria-label={`Find in ${item.name}`}
+            spellcheck={false}
+            onInput={(e) => {
+              if (locked) return;
+              const val = (e.currentTarget as HTMLInputElement).value;
+              groupQueries.value = { ...groupQueries.value, [item.id]: val };
+            }}
+            onKeyDown={(e) => {
+              if (locked) return;
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                clearGroupQuery(item.id);
+                (e.currentTarget as HTMLInputElement).blur();
+              } else if (e.key === 'Enter') {
+                e.preventDefault();
+                if (!trimmedQuery) return;
+                if (shownSpaces.length > 0) {
+                  send({ type: 'select-space', id: shownSpaces[0]!.id });
+                  clearGroupQuery(item.id);
+                } else {
+                  createInGroup();
+                }
+              }
+            }}
+          />
+          {!locked && rawQuery ? (
+            <button
+              type="button"
+              class="rg-search-x"
+              data-k={`group-search-clear-${item.id}`}
+              aria-label={`Clear ${item.name} search`}
+              onClick={() => clearGroupQuery(item.id)}
+            >
+              <Icon name="x" />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {isSearch && !item.collapsed && showCreate ? (
+        <button type="button" class="rg-create" data-k={`group-create-${item.id}`} onClick={createInGroup}>
+          <Icon name="plus" cls="rg-create-i" />
+          <span class="rg-create-t">
+            <span>Create &ldquo;{trimmedQuery}&rdquo;</span>
+            {tplHint ? <small>{tplHint}</small> : null}
+          </span>
+        </button>
+      ) : null}
+      <div class="rg-items" data-k={`group-items-${item.id}`}>
+        {rows(shownSpaces, item.collapsed, onSelectFromSearch)}
         {ed?.kind === 'new-space' && ed.id === item.id ? <NewSpace group={item.id} /> : null}
       </div>
+      {isSearch && !item.collapsed && !locked && !arrangingNow && !trimmedQuery && quietCount > 0 ? (
+        <button
+          type="button"
+          class="rg-quiet"
+          data-k={`group-quiet-toggle-${item.id}`}
+          aria-pressed={showAll}
+          onClick={() => toggleGroupShowAll(item.id)}
+        >
+          {showAll ? 'Hide quiet' : `${quietCount} quiet · Show all`}
+        </button>
+      ) : null}
     </>
   );
 }
@@ -589,8 +729,17 @@ function Rail({ s }: { s: ShellState }) {
   const tiles = s.railMode === 'tiles';
   const ed = editing.value;
   const locked = s.privacyLock;
+  const isLocked = Boolean(locked);
+  useEffect(() => {
+    if (isLocked) {
+      if (Object.keys(groupQueries.value).length) groupQueries.value = {};
+      if (Object.keys(groupShowAll.value).length) groupShowAll.value = {};
+    }
+  }, [isLocked]);
   const built = new Date(s.build.builtAt);
   const when = Number.isNaN(built.getTime()) ? s.build.builtAt : built.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const pinnedItems = s.rail.filter((item) => item.kind === 'group' && item.pinned);
+  const unpinnedItems = s.rail.filter((item) => !(item.kind === 'group' && item.pinned));
   return (
     <aside class={`rail${tiles ? ' tiles' : ''}`} aria-label="Spaces" onContextMenu={locked ? undefined : menuAt('rail', null)}>
       <div class="rail-top drag">
@@ -608,9 +757,16 @@ function Rail({ s }: { s: ShellState }) {
           </button>
         </div>
       </div>
+      {pinnedItems.length > 0 ? (
+        <div class="rail-pinned" data-k="rail-pinned">
+          {pinnedItems.map((item) => (
+            <RailEntry key={item.kind === 'spaces' ? 'pinned' : item.id} item={item} tiles={tiles} locked={isLocked} arrangingNow={s.arranging} />
+          ))}
+        </div>
+      ) : null}
       <div class="rail-scroll">
-        {s.rail.map((item, i) => (
-          <RailEntry key={item.kind === 'spaces' ? `loose-${i}` : item.id} item={item} tiles={tiles} />
+        {unpinnedItems.map((item, i) => (
+          <RailEntry key={item.kind === 'spaces' ? `loose-${i}` : item.id} item={item} tiles={tiles} locked={isLocked} arrangingNow={s.arranging} />
         ))}
         {locked ? (
           <button class="rail-locked" data-k="rail-locked-summary" title="Privacy Lock is active. Click to unlock." onClick={() => send({ type: 'privacy-unlock' })}>
@@ -2567,27 +2723,29 @@ function AgentLine({ s }: { s: ShellState }) {
   );
 }
 
-// Compact site-fence allow prompts anchored directly underneath the agent line, visible in
-// every space. Shows Remember ONLY for promoted Apps (p.canRemember); never for generic tabs.
+// Floating site-fence allow prompts rendered inside the native topmost overlay view.
+// Shows Remember ONLY for promoted Apps (p.canRemember); never for generic tabs.
 function SitePrompts({ s }: { s: ShellState }) {
   if (!s.sitePrompts.length) return null;
   return (
-    <div class="sprompts" data-k="site-prompts" role="region" aria-label="Site access requests">
+    <div class="ov-prompts sprompts" data-k="site-prompts" role="region" aria-label="Site access requests">
       {s.sitePrompts.map((p) => {
         const key = `${p.grant}:${p.site}`;
         const policyBlocked = p.status === 'policy_blocked';
         return (
-          <div key={key} class={`sprompt${policyBlocked ? ' policy' : ''}`} data-k="site-prompt" data-grant={p.grant} data-site={p.site} data-status={p.status} data-rememberable={p.canRemember ? '1' : '0'} style={{ '--ac': p.color }}>
-            <span class="sp-body">
+          <div key={key} class={`ov-card ov-sprompt sprompt${policyBlocked ? ' policy' : ''}`} data-k="site-prompt" data-grant={p.grant} data-site={p.site} data-status={p.status} data-rememberable={p.canRemember ? '1' : '0'} style={{ '--ac': p.color }}>
+            <div class="sp-head">
               <span class="pill-dot" style={{ '--c': p.spaceColor }} />
               <b class="sp-agent" data-k="sp-agent">{p.agentName}</b>
-              <span class="sp-title" data-k="sp-title">{p.title}</span>
+              <span class="sp-title" data-k="sp-title" title={p.title}>{p.title}</span>
               <span class="sp-sep">blocked</span>
+            </div>
+            <div class="sp-target">
               <code class="sp-site" data-k="sp-site">{p.site}</code>
               <span class="sp-types" data-k="sp-types">({p.types.join(', ')})</span>
               {policyBlocked ? <em class="sp-policy" data-k="sp-policy">Blocked by Space policy</em> : null}
-            </span>
-            <span class="sp-actions">
+            </div>
+            <div class="sp-actions">
               {!policyBlocked ? (
                 <>
                   <button class="sp-btn allow" data-k="sp-allow" onClick={() => send({ type: 'site-prompt', grant: p.grant, site: p.site, decision: 'allow', remember: false })}>
@@ -2603,10 +2761,103 @@ function SitePrompts({ s }: { s: ShellState }) {
               <button class="sp-btn deny" data-k="sp-deny" onClick={() => send({ type: 'site-prompt', grant: p.grant, site: p.site, decision: 'deny' })}>
                 {policyBlocked ? 'Dismiss' : 'Deny'}
               </button>
-            </span>
+            </div>
           </div>
         );
       })}
+    </div>
+  );
+}
+
+// Floating notice card (screenshots, downloads, general notices) rendered inside the native
+// topmost overlay view so appearing/dismissing causes zero Stage or Companion layout shift.
+function NoticeCard({ s }: { s: ShellState }) {
+  if (!s.notice) return null;
+  const kind = s.canMarkUp ? 'capture' : s.canOpenDownload ? 'download' : 'general';
+  return (
+    <div class={`ov-card ov-notice ov-${kind}`} data-k="notice" role="status" aria-live="polite">
+      <div class="ov-notice-text">{s.notice}</div>
+      <div class="ov-actions">
+        {s.canMarkUp ? (
+          <>
+            <CopyAgain />
+            <button class="btn" data-k="mark-up" onClick={() => send({ type: 'markup-open' })}>Mark Up</button>
+            <button class="btn" data-k="capture-show" onClick={() => send({ type: 'show-captures' })}>Show</button>
+          </>
+        ) : null}
+        {s.canOpenDownload ? (
+          <>
+            <button class="btn" data-k="download-open" onClick={() => send({ type: 'download-open' })}>Open</button>
+            <button class="btn" data-k="download-show" onClick={() => send({ type: 'download-show' })}>Show in Finder</button>
+          </>
+        ) : null}
+        <button class="btn" data-k="notice-dismiss" onClick={() => send({ type: 'dismiss-notice' })}>Dismiss</button>
+      </div>
+    </div>
+  );
+}
+
+// Root component for the dedicated transparent topmost WebContentsView overlay (`?overlay=1`).
+function OverlayShell() {
+  const s = state.value;
+  const lim = overlayLimits.value;
+  const viewRef = useRef<HTMLDivElement>(null);
+  const stackRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    document.documentElement.classList.add('is-overlay');
+    return () => document.documentElement.classList.remove('is-overlay');
+  }, []);
+
+  useEffect(() => {
+    if (s?.theme) document.documentElement.dataset.theme = s.theme;
+  }, [s?.theme]);
+
+  const measure = (): void => {
+    const vp = viewRef.current;
+    const st = stackRef.current;
+    if (!vp || !st) return;
+    const r = st.getBoundingClientRect();
+    const width = Math.ceil(Math.min(lim.maxWidth, Math.max(r.width, vp.scrollWidth)));
+    const height = Math.ceil(Math.min(lim.maxHeight, Math.max(r.height, st.scrollHeight)));
+    if (width > 0 && height > 0) api.overlaySize?.({ width, height });
+  };
+
+  const show = Boolean(s && shouldShowOverlay(s));
+  useLayoutEffect(() => {
+    if (!show) return;
+    const vp = viewRef.current;
+    const st = stackRef.current;
+    if (!vp || !st) return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(vp);
+    ro.observe(st);
+    measure();
+    const raf = requestAnimationFrame(measure);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [show, s?.notice, s?.canMarkUp, s?.canOpenDownload, s?.sitePrompts.length, lim.maxWidth, lim.maxHeight, copied.value]);
+
+  if (!s || !show) return null;
+
+  return (
+    <div
+      ref={viewRef}
+      class="ov-viewport"
+      data-k="overlay-viewport"
+      style={{
+        '--ov-max-w': `${lim.maxWidth}px`,
+        '--ov-max-h': `${lim.maxHeight}px`,
+        '--sc': s.space?.color ?? '#818c97',
+        ...toneVars(s.space?.color ?? '#818c97'),
+      }}
+    >
+      <div ref={stackRef} class="ov-stack" data-k="overlay-stack">
+        <NoticeCard s={s} />
+        <SitePrompts s={s} />
+      </div>
     </div>
   );
 }
@@ -2850,8 +3101,9 @@ function Stage({ s }: { s: ShellState }) {
       window.removeEventListener('resize', report);
     };
   }, []);
-  // The stage moves when a bar above it appears or goes.
-  const bars = `${Boolean(s.privacyLock)}${Boolean(s.configProblem)}${Boolean(s.notice)}${s.arranging}${Boolean(s.signIn)}${Boolean(s.find)}${Boolean(s.watch)}${Boolean(s.warp)}${editing.value?.kind === 'new-agent' || editing.value?.kind === 'new-remote-agent'}`;
+  // The stage moves when an in-flow bar above it appears or goes.
+  // Notices and SitePrompts float in the native overlay view so they never shift the stage.
+  const bars = `${Boolean(s.privacyLock)}${Boolean(s.configProblem)}${s.arranging}${Boolean(s.signIn)}${Boolean(s.find)}${Boolean(s.watch)}${Boolean(s.warp)}${editing.value?.kind === 'new-agent' || editing.value?.kind === 'new-remote-agent'}`;
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -3108,7 +3360,6 @@ function Shell() {
           <AppBar s={s} />
           <AgentLine s={s} />
         </div>
-        <SitePrompts s={s} />
         <TabStrip s={s} />
         {s.privacyLock ? (
           <div class="bar plock" data-k="privacy-lock-bar" role="status" aria-label="Privacy Lock active">
@@ -3142,25 +3393,6 @@ function Shell() {
             <button class="btn" data-k="arrange-done" onClick={() => send({ type: 'arrange', on: false })}>Done</button>
           </div>
         ) : null}
-        {s.notice ? (
-          <div class="bar note" data-k="notice">
-            <span>{s.notice}</span>
-            {s.canMarkUp ? (
-              <>
-                <CopyAgain />
-                <button class="btn" data-k="mark-up" onClick={() => send({ type: 'markup-open' })}>Mark Up</button>
-                <button class="btn" onClick={() => send({ type: 'show-captures' })}>Show</button>
-              </>
-            ) : null}
-            {s.canOpenDownload ? (
-              <>
-                <button class="btn" data-k="download-open" onClick={() => send({ type: 'download-open' })}>Open</button>
-                <button class="btn" data-k="download-show" onClick={() => send({ type: 'download-show' })}>Show in Finder</button>
-              </>
-            ) : null}
-            <button class="btn" onClick={() => send({ type: 'dismiss-notice' })}>Dismiss</button>
-          </div>
-        ) : null}
         {s.signIn ? <SignIn a={s.signIn} /> : null}
         {s.find ? <Find f={s.find} /> : null}
         {s.warp ? <WarpSheet w={s.warp} /> : null}
@@ -3176,7 +3408,9 @@ function Shell() {
   );
 }
 
+const isOverlay = new URLSearchParams(window.location.search).get('overlay') === '1';
 api.onState((next) => (state.value = next));
 api.onEdit((kind, id) => (editing.value = { kind, id }));
-render(<Shell />, document.getElementById('root')!);
+api.onOverlayLimits?.((next) => (overlayLimits.value = next));
+render(isOverlay ? <OverlayShell /> : <Shell />, document.getElementById('root')!);
 api.ready();

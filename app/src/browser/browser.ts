@@ -27,6 +27,7 @@ import { AGENT_STATUSES, DEFAULT_AGENT_COLOR, MAX_GRANT_TABS, MAX_NOTE, MAX_OWN_
 import type { AgentEvent, AgentStatus, AgentTarget, BlockedSiteNotice, BlockedSiteStatus, Grant, GrantApp, GrantWhat, SavedPairing, SavedStanding } from './agents.ts';
 import * as layoutOps from '../core/layout.ts';
 import { abbreviation, railOrder, spaceById } from '../core/layout.ts';
+import { computePrivacyLockVisibleSpaceIds, DEFAULT_RECENT_WINDOW, isSpaceInWorkingSet, isSpaceVisibleUnderPrivacyLock, recentWindowMs } from '../core/rail-groups.ts';
 import { decide, protections, resolvePolicy, timesFor, POLICY_LABELS, fmtMin, type Clock, type LifeState } from '../core/lifecycle.ts';
 import { hostOf, isAllowedUrl, toUrl, validateAppUrl, validateTemplateAppUrl } from '../core/address.ts';
 import { autocompleteCandidates, recordVisit, sanitizeSavedHistory, type AutocompleteEntry, type SavedVisit } from '../core/autocomplete.ts';
@@ -162,8 +163,11 @@ type Item = {
   loading: boolean;
   nav: NavState;
   error: string | null;
-  // Set while the browser itself is closing the view, so its 'closed' event isn't taken for the
-  // page closing itself.
+  // Number of consecutive CDP resume failures on a live frozen view; after a transient retry fails
+  // again on a visible view, doResume() snapshots and recreates the view instead of staying stuck.
+  resumeFailures?: number;
+  // Set while we are intentionally closing the view (sleep/remove/resume-recovery) so the 'closed'
+  // listener does not treat it as the page closing itself.
   closing: boolean;
   navDirty: boolean;
   op: Promise<void>;
@@ -378,6 +382,7 @@ export class Browser {
     previousSpaceId: string | null;
     previousWatch: Watch | null;
     previousCompanionOpen: string | null;
+    visibleAtLock: Set<string>;
     onePassword: OnePasswordLockStatus;
     onePasswordDetail: string;
     unlocking: boolean;
@@ -639,16 +644,40 @@ export class Browser {
 
   /* ---------- privacy lock ---------- */
 
+  private isSpaceAudible(spaceId: string): boolean {
+    for (const item of this.items.values()) if (item.spaceId === spaceId && item.protect.audible) return true;
+    return false;
+  }
+
+  private isSpaceLent(spaceId: string): boolean {
+    for (const grant of this.grants.values()) if (grant.what.kind !== 'own' && grant.space === spaceId) return true;
+    return false;
+  }
+
+  private recordSpaceUsed(spaceId: string): void {
+    const map = (this.deps.state.data.spaceLastUsedAt ??= {});
+    map[spaceId] = this.now();
+    this.deps.state.touch();
+  }
+
   // Whether a space (or a real incognito companion side partition) may be seen or interacted with
   // right now. When Privacy Lock is off, every space is allowed. When Privacy Lock is on (an
   // ephemeral screen-share session lock; restarting Bulkhead starts fresh), only spaces marked
-  // `privacy_lock_exempt` (plus the space explicitly kept via "Lock (Keep Current Space)") are
-  // allowed. Configured Space IDs are always checked directly first so a Space whose ID happens to
+  // `privacy_lock_exempt` (plus the space explicitly kept via "Lock (Keep Current Space)") AND
+  // already visible at lock time (for Searchable Groups, in the group's active/recent working set)
+  // are allowed. Configured Space IDs are always checked directly first so a Space whose ID happens to
   // contain `.cg.` can never inherit another Space's exemption.
   isSpaceAllowed(spaceId: string): boolean {
     if (!this.privacyLock) return true;
     const direct = spaceById(this.config, spaceId);
-    if (direct) return this.privacyLock.keptSpaceId === direct.id || Boolean(direct.privacy_lock_exempt);
+    if (direct) {
+      return isSpaceVisibleUnderPrivacyLock({
+        spaceId: direct.id,
+        privacyLockExempt: Boolean(direct.privacy_lock_exempt),
+        keptSpaceId: this.privacyLock.keptSpaceId,
+        visibleAtLock: this.privacyLock.visibleAtLock,
+      });
+    }
     const owner = this.sideOwners.get(spaceId);
     if (owner) return this.isSpaceAllowed(owner);
     const sideMatch = this.companionGroups().find((g) => g.group.incognito && sideKey(g.space.id, g.group.id) === spaceId);
@@ -695,11 +724,27 @@ export class Browser {
     this.noticeCapture = null;
     this.statusUrl = '';
 
+    // Snapshot which spaces were already visible on the rail BEFORE hiding/switching spaces.
+    // For Searchable Groups, only spaces in the group's active/recent working set are eligible
+    // to stay visible (and only if also privacy_lock_exempt or keptSpaceId).
+    const lentSpaceIds = new Set<string>();
+    for (const grant of this.grants.values()) if (grant.what.kind !== 'own') lentSpaceIds.add(grant.space);
+    const audibleSpaceIds = new Set<string>();
+    for (const item of this.items.values()) if (item.protect.audible) audibleSpaceIds.add(item.spaceId);
+    const visibleAtLock = computePrivacyLockVisibleSpaceIds(this.config, {
+      activeSpaceId: previousSpaceId,
+      spaceLastUsedAt: this.deps.state.data.spaceLastUsedAt,
+      lentSpaceIds,
+      audibleSpaceIds,
+      now: this.now(),
+    });
+
     this.privacyLock = {
       keptSpaceId,
       previousSpaceId,
       previousWatch,
       previousCompanionOpen,
+      visibleAtLock,
       onePassword: 'none',
       onePasswordDetail: '',
       unlocking: false,
@@ -936,8 +981,12 @@ export class Browser {
       void this.forgetIncognito(this.panel.open);
       this.panel.open = null;
     }
+    if (focus && this.activeSpace && this.activeSpace !== id && this.spaces.has(this.activeSpace)) {
+      this.recordSpaceUsed(this.activeSpace);
+    }
     this.activeSpace = id;
     this.deps.state.data.activeSpace = id;
+    if (focus) this.recordSpaceUsed(id);
     void this.layout().then(() => focus && this.focusActive());
     this.changed();
   }
@@ -1429,13 +1478,14 @@ export class Browser {
     }
     if (
       item.state === 'blank' ||
-      (item.state === 'sleeping' && !item.snapshot) ||
+      (item.state === 'sleeping' && !this.snapshotTargetUrl(item.snapshot)) ||
       (item.state === 'awake' &&
+        item.pending === 0 &&
         (!item.view ||
           item.view.isDestroyed() ||
           (!item.loading && !item.error && (!item.view.url() || item.view.url() === 'about:blank'))))
     ) {
-      const target = item.state === 'awake' && item.url && isAllowedUrl(item.url) ? item.url : app.url;
+      const target = item.state === 'blank' ? app.url : (this.appFallbackUrl(item) ?? app.url);
       this.load(item, target);
     }
     if (this.cover === 'look' || this.cover === 'switcher') {
@@ -1524,6 +1574,83 @@ export class Browser {
     await this.layout();
     this.changed();
     return true;
+  }
+
+  private closeableTabsRight(id: string): Item[] {
+    const anchor = this.items.get(id);
+    if (!anchor || anchor.kind !== 'tab' || anchor.grant || !this.isSpaceAllowed(anchor.spaceId)) return [];
+    const rt = this.spaces.get(anchor.spaceId);
+    if (!rt) return [];
+    const idx = rt.tabs.indexOf(id);
+    if (idx < 0) return [];
+    return rt.tabs
+      .slice(idx + 1)
+      .map((tid) => this.items.get(tid))
+      .filter((it): it is Item => Boolean(it && it.kind === 'tab' && !it.grant));
+  }
+
+  private closeableTabsInSpace(spaceId: string): Item[] {
+    if (!this.isSpaceAllowed(spaceId)) return [];
+    const rt = this.spaces.get(spaceId);
+    if (!rt) return [];
+    return rt.tabs
+      .map((tid) => this.items.get(tid))
+      .filter((it): it is Item => Boolean(it && it.kind === 'tab' && !it.grant));
+  }
+
+  closeableTabsRightCount(id: string): number {
+    return this.closeableTabsRight(id).length;
+  }
+
+  closeableTabsCount(spaceId: string): number {
+    return this.closeableTabsInSpace(spaceId).length;
+  }
+
+  private async closeTabsRight(id: string): Promise<void> {
+    const anchor = this.items.get(id);
+    if (!anchor || anchor.kind !== 'tab' || anchor.grant || !this.isSpaceAllowed(anchor.spaceId)) return;
+    const rt = this.spaces.get(anchor.spaceId);
+    if (!rt) return;
+    const targets = this.closeableTabsRight(id);
+    if (!targets.length) return;
+    const space = this.spaceDef(anchor.spaceId);
+    const remember = !space?.incognito;
+    const wasActive = rt.active;
+    for (const item of targets) {
+      if (this.items.get(item.id) !== item || item.grant) continue;
+      await this.removeItem(item, 'you closed tabs to the right', { remember });
+    }
+    const kept = wasActive ? this.items.get(wasActive) : null;
+    if (kept && !kept.grant) rt.active = wasActive;
+    else if (this.items.get(anchor.id) === anchor && !anchor.grant) rt.active = anchor.id;
+    await this.layout();
+    this.changed();
+  }
+
+  private async closeAllTabs(spaceId: string): Promise<void> {
+    if (!this.isSpaceAllowed(spaceId)) return;
+    const rt = this.spaces.get(spaceId);
+    if (!rt) return;
+    const targets = this.closeableTabsInSpace(spaceId);
+    if (!targets.length) return;
+    const space = this.spaceDef(spaceId);
+    const remember = !space?.incognito;
+    const wasActive = rt.active;
+    const activeWasApp = Boolean(wasActive && this.items.get(wasActive)?.kind === 'app');
+    for (const item of targets) {
+      if (this.items.get(item.id) !== item || item.grant) continue;
+      await this.removeItem(item, 'you closed all tabs', { remember });
+    }
+    if (activeWasApp && wasActive && this.items.has(wasActive) && !this.items.get(wasActive)?.grant) {
+      rt.active = wasActive;
+    } else if (!rt.active || !this.items.has(rt.active) || this.items.get(rt.active)?.grant) {
+      rt.active = rt.tabs.find((tid) => {
+        const it = this.items.get(tid);
+        return Boolean(it && it.kind === 'tab' && !it.grant);
+      }) ?? null;
+    }
+    await this.layout();
+    this.changed();
   }
 
   // Reopens the most recently closed tab in its own space, with its history.
@@ -1717,8 +1844,9 @@ export class Browser {
     }
     if (
       item.state === 'blank' ||
-      (item.state === 'sleeping' && !item.snapshot) ||
+      (item.state === 'sleeping' && !this.snapshotTargetUrl(item.snapshot)) ||
       (item.state === 'awake' &&
+        item.pending === 0 &&
         (!item.view ||
           item.view.isDestroyed() ||
           (!item.loading && !item.error && (!item.view.url() || item.view.url() === 'about:blank'))))
@@ -2231,26 +2359,88 @@ export class Browser {
     this.log('lifecycle', `froze ${this.label(item)}: ${why}`);
   }
 
+  private snapshotTargetUrl(snap: SleepSnapshot | null | undefined): string | null {
+    if (!snap) return null;
+    const entries = Array.isArray(snap.entries) ? snap.entries : [];
+    const index = Math.min(Math.max(0, snap.index ?? 0), Math.max(0, entries.length - 1));
+    const candidate = entries[index]?.url || snap.url || '';
+    return candidate && candidate !== 'about:blank' && isAllowedUrl(candidate) ? candidate : null;
+  }
+
+  private appFallbackUrl(item: Item): string | null {
+    if (item.kind === 'app') {
+      const resolved = this.appOf(item);
+      if (resolved && !resolved.app.needs) {
+        if (resolved.app.def.mode === 'follow') {
+          if (item.url && item.url !== 'about:blank' && isAllowedUrl(item.url)) return item.url;
+          const space = spaceById(this.config, item.spaceId);
+          const last = space?.incognito ? null : this.deps.state.data.spaces[item.spaceId]?.apps?.[resolved.app.def.id]?.url;
+          if (last && last !== 'about:blank' && isAllowedUrl(last)) return last;
+        }
+        if (isAllowedUrl(resolved.app.url)) return resolved.app.url;
+      }
+    } else if (item.kind === 'companion' && item.appId && item.companionGroupId) {
+      const found = this.companionGroups().find((g) => g.group.id === item.companionGroupId);
+      const app = found?.group.apps.find((a) => a.id === item.appId);
+      if (found && app) {
+        if (app.mode === 'follow') {
+          if (item.url && item.url !== 'about:blank' && isAllowedUrl(item.url)) return item.url;
+          const last = found.group.incognito ? null : this.deps.state.data.spaces[item.spaceId]?.apps?.[app.id]?.url;
+          if (last && last !== 'about:blank' && isAllowedUrl(last)) return last;
+        }
+        if (isAllowedUrl(app.url)) return app.url;
+      }
+    }
+    return item.url && item.url !== 'about:blank' && isAllowedUrl(item.url) ? item.url : null;
+  }
+
   private async doResume(item: Item, why: string): Promise<void> {
     if (!item.view || item.state !== 'frozen' || item.view.isDestroyed()) return;
+    const deadView = item.view;
     try {
-      await this.engine.resume(item.view);
+      await this.engine.resume(deadView);
     } catch (e) {
-      if (item.view.isDestroyed()) {
-        this.log('lifecycle', `resume ${this.label(item)} failed (${(e as Error).message}); recreating destroyed view`);
+      item.resumeFailures = (item.resumeFailures ?? 0) + 1;
+      if (deadView.isDestroyed() || (item.visible && item.resumeFailures >= 2)) {
+        this.log('lifecycle', `resume ${this.label(item)} failed (${(e as Error).message}); recovering view`);
+        let snap: SleepSnapshot | null = null;
+        if (!deadView.isDestroyed()) {
+          try {
+            snap = this.engine.snapshot(deadView, item.facts);
+          } catch {}
+          this.engine.place(deadView, null);
+          item.closing = true;
+          try {
+            await this.engine.close(deadView).catch(() => {});
+          } finally {
+            item.closing = false;
+          }
+        }
         item.view = null;
-        item.state = 'blank';
-        if (item.url && isAllowedUrl(item.url)) this.load(item, item.url);
+        item.facts = null;
+        item.resumeFailures = 0;
+        if (snap && this.snapshotTargetUrl(snap)) {
+          item.snapshot = snap;
+          item.state = 'sleeping';
+          await this.doWake(item, `recovered after failed resume: ${why}`);
+        } else {
+          item.state = 'blank';
+          const fallback = this.appFallbackUrl(item);
+          if (fallback) this.load(item, fallback);
+        }
+        if (item.visible) this.place(item);
         return;
       }
-      // Keep item.state === 'frozen' and let runOp schedule a retry instead of marking a
-      // still-CDP-frozen renderer awake.
+      // First transient failure on a live view: keep item.state === 'frozen' so a retry can
+      // resume the live renderer without losing JS state before falling back to full recreation.
       throw e;
     }
+    item.resumeFailures = 0;
     item.state = 'awake';
     item.facts = null;
-    if (!item.loading && !item.error && (!item.view.url() || item.view.url() === 'about:blank') && item.url && isAllowedUrl(item.url)) {
-      this.load(item, item.url);
+    if (!item.loading && !item.error && (!item.view.url() || item.view.url() === 'about:blank')) {
+      const fallback = this.appFallbackUrl(item);
+      if (fallback) this.load(item, fallback);
     }
     this.log('lifecycle', `resumed ${this.label(item)}: ${why}`);
   }
@@ -2299,7 +2489,19 @@ export class Browser {
   }
 
   private async doWake(item: Item, why: string): Promise<void> {
-    if (item.state !== 'sleeping' || !item.snapshot) return;
+    if (item.state !== 'sleeping') return;
+    const snapUrl = this.snapshotTargetUrl(item.snapshot);
+    if (!snapUrl) {
+      item.snapshot = null;
+      const fallback = this.appFallbackUrl(item);
+      if (fallback) {
+        this.log('lifecycle', `waking ${this.label(item)} via fallback URL (snapshot had no valid URL): ${why}`);
+        this.load(item, fallback);
+      } else {
+        item.state = 'blank';
+      }
+      return;
+    }
     let partition = this.partitionFor(item);
     if (!partition && !item.side) {
       this.ensureOpen(item.spaceId);
@@ -2307,7 +2509,7 @@ export class Browser {
     }
     if (!partition) return;
     const started = this.now();
-    const view = this.engine.wake(partition, item.snapshot);
+    const view = this.engine.wake(partition, item.snapshot!);
     // A woken page is a new page: whatever opened it, or it opened, can no longer reach it.
     item.family = item.id;
     this.clearMediaBackstop(item);
@@ -2315,10 +2517,18 @@ export class Browser {
     item.state = 'awake';
     item.snapshot = null;
     item.facts = null;
+    item.error = null;
+    // Reflect loading immediately when wake runs asynchronously so the UI shows feedback right
+    // away and a rapid second click cannot race with the in-flight navigationHistory.restore().
+    if (!view.url() || view.url() === 'about:blank') {
+      item.loading = true;
+    }
+    if (!item.url) item.url = snapUrl;
     item.countTainted = false;
     item.mediaTainted = false;
     item.clearCountTaintOnLoad = false;
     item.nav = view.nav();
+    this.changed();
     this.log('lifecycle', `woke ${this.label(item)} in ${this.now() - started} ms: ${why}`);
   }
 
@@ -4376,16 +4586,18 @@ export class Browser {
         // What is lent is a placeholder in your space: selecting it watches it where it is.
         if (item.grant) return item.kind === 'app' && item.state === 'blank' ? this.openApp(item.spaceId, item.appId!) : this.setWatch({ item: item.id });
         rt.active = item.id;
-        if (item.kind === 'app' && item.state === 'blank') return this.openApp(item.spaceId, item.appId!);
+        if (item.kind === 'app' && (item.state === 'blank' || (item.state === 'sleeping' && !this.snapshotTargetUrl(item.snapshot)))) {
+          return this.openApp(item.spaceId, item.appId!);
+        }
         if (
           item.state === 'awake' &&
+          item.pending === 0 &&
           (!item.view ||
             item.view.isDestroyed() ||
-            (!item.loading && !item.error && (!item.view.url() || item.view.url() === 'about:blank'))) &&
-          item.url &&
-          isAllowedUrl(item.url)
+            (!item.loading && !item.error && (!item.view.url() || item.view.url() === 'about:blank')))
         ) {
-          this.load(item, item.url);
+          const fallback = this.appFallbackUrl(item);
+          if (fallback) this.load(item, fallback);
         }
         this.selectSpace(item.spaceId);
         return;
@@ -4404,6 +4616,21 @@ export class Browser {
       case 'close-item': {
         const item = cmd.id ? this.items.get(cmd.id) : active;
         if (item && (ownerOfSpace(item.spaceId) || this.isSpaceAllowed(item.spaceId))) await this.removeItem(item, 'you closed it');
+        return;
+      }
+      case 'close-tabs-right': {
+        await this.closeTabsRight(cmd.id);
+        return;
+      }
+      case 'close-all-tabs': {
+        if (cmd.id) {
+          const item = this.items.get(cmd.id);
+          if (!item || item.kind !== 'tab') return;
+          await this.closeAllTabs(item.spaceId);
+          return;
+        }
+        const spaceId = cmd.space ?? this.activeSpace;
+        if (spaceId) await this.closeAllTabs(spaceId);
         return;
       }
       case 'navigate': {
@@ -4534,6 +4761,7 @@ export class Browser {
         this.deps.state.data.purge.push(cmd.id);
         delete this.deps.state.data.spaces[cmd.id];
         delete this.deps.state.data.permissions[cmd.id];
+        if (this.deps.state.data.spaceLastUsedAt) delete this.deps.state.data.spaceLastUsedAt[cmd.id];
         this.forgetCertificates(cmd.id);
         this.closed = this.closed.filter((c) => c.spaceId !== cmd.id);
         await this.engine.wipePartition(cmd.id).catch((e) => this.log('space', `wipe failed: ${(e as Error).message}`));
@@ -4767,6 +4995,18 @@ export class Browser {
         if (g && isGroupEntry(g)) this.edit((c) => layoutOps.updateGroup(c, cmd.id, { collapsed: !g.group.collapsed }));
         return;
       }
+      case 'set-group-pinned':
+        if (this.privacyLock) return;
+        this.edit((c) => layoutOps.updateGroup(c, cmd.id, { pinned: cmd.pinned ? true : undefined }));
+        return;
+      case 'set-group-search':
+        if (this.privacyLock) return;
+        this.edit((c) => layoutOps.updateGroup(c, cmd.id, { search: cmd.search ? true : undefined }));
+        return;
+      case 'set-group-template':
+        if (this.privacyLock) return;
+        this.edit((c) => layoutOps.setGroupTemplate(c, cmd.id, cmd.template, cmd.on));
+        return;
       case 'remove-group':
         if (this.privacyLock) return;
         this.edit((c) => layoutOps.removeGroup(c, cmd.id));
@@ -6485,14 +6725,22 @@ export class Browser {
     const now = this.now();
     const config = this.config;
     const locked = Boolean(this.privacyLock);
-    const railSpace = (id: string): RailSpace | null => {
+    const lastUsedMap = this.deps.state.data.spaceLastUsedAt;
+    const templateNames = new Map((config.templates ?? []).map((t) => [t.id, t.name]));
+    const railSpace = (id: string, groupWindowMs?: number): RailSpace | null => {
       if (!this.isSpaceAllowed(id)) return null;
       const s = spaceById(config, id);
       const rt = this.spaces.get(id);
       if (!s || !rt) return null;
-      let audible = false;
-      for (const item of this.items.values()) if (item.spaceId === id && item.protect.audible) audible = true;
+      const audible = this.isSpaceAudible(id);
+      const lent = this.isSpaceLent(id);
       const isGhost = isGhostedSpaceDef(s);
+      const active = isGhost ? (this.cover === 'import-migrate' && this.importGhosted) : id === this.activeSpace;
+      const lastUsedAt = lastUsedMap?.[id] ?? null;
+      const inWorkingSet =
+        groupWindowMs === undefined
+          ? true
+          : isSpaceInWorkingSet({ active, lent, audible, lastUsedAt, now, windowMs: groupWindowMs });
       return {
         id,
         name: s.name,
@@ -6500,7 +6748,7 @@ export class Browser {
         abbr: abbreviation(s.name),
         icon: this.resolveIconValue(s.icon),
         iconBackground: s.icon_background ?? null,
-        active: isGhost ? (this.cover === 'import-migrate' && this.importGhosted) : id === this.activeSpace,
+        active,
         open: rt.opened,
         asleep: rt.asleep,
         audible,
@@ -6509,20 +6757,39 @@ export class Browser {
         hideCompanion: Boolean(s.hide_companion),
         privacyLockExempt: Boolean(s.privacy_lock_exempt),
         tabs: rt.tabs.length,
+        lent,
+        inWorkingSet,
+        lastUsedAt,
         ...(isGhost ? { ghostedExpiresAt: s.ghosted_expires_at ?? null, ghostedCount: ghostedSpaceItemCount(s) } : {}),
       };
     };
     const rawRail: RailItem[] = [];
     for (const e of config.rail) {
       if (isGroupEntry(e)) {
-        const spaces = e.spaces.map(railSpace).filter((s): s is RailSpace => Boolean(s));
+        const search = Boolean(e.group.search);
+        const recentWindow = e.group.recent_window ?? DEFAULT_RECENT_WINDOW;
+        const windowMs = search ? recentWindowMs(e.group.recent_window) : undefined;
+        const spaces = e.spaces.map((id) => railSpace(id, windowMs)).filter((s): s is RailSpace => Boolean(s));
         // While Privacy Lock is active, omit groups with zero visible spaces so group names don't leak.
         if (locked && spaces.length === 0) continue;
-        rawRail.push({ kind: 'group', id: e.group.id, name: e.group.name, collapsed: Boolean(e.group.collapsed), spaces });
+        const templates = (e.group.templates ?? [])
+          .filter((tid) => templateNames.has(tid))
+          .map((tid) => ({ id: tid, name: templateNames.get(tid)! }));
+        rawRail.push({
+          kind: 'group',
+          id: e.group.id,
+          name: e.group.name,
+          collapsed: Boolean(e.group.collapsed),
+          pinned: Boolean(e.group.pinned),
+          search,
+          recentWindow,
+          templates,
+          spaces,
+        });
       } else if (isSeparatorEntry(e)) {
         rawRail.push({ kind: 'separator', id: e.separator });
       } else if ('spaces' in e) {
-        const spaces = e.spaces.map(railSpace).filter((s): s is RailSpace => Boolean(s));
+        const spaces = e.spaces.map((id) => railSpace(id)).filter((s): s is RailSpace => Boolean(s));
         if (locked && spaces.length === 0) continue;
         rawRail.push({ kind: 'spaces', spaces });
       }

@@ -23,6 +23,9 @@ import electron from 'electron';
 import { parse } from 'yaml';
 import { agentChecks } from './agents.mjs';
 import { importMigrateChecks } from './import-migrate.mjs';
+import { railOverflowChecks } from './rail-overflow.mjs';
+import { pinnedSearchableGroupsChecks } from './pinned-searchable-groups.mjs';
+import { polishChecks } from './polish-checks.mjs';
 import { captureWithDisplayRetry } from './capture-retry.mjs';
 import { png, startTestSite } from './site.mjs';
 import { contrast, tones } from '../../src/core/tone.ts';
@@ -335,15 +338,29 @@ class App {
     return this.ctl('evalShell', { js });
   }
 
+  // In the floating overlay UI (notices & bot site prompts).
+  overlay(js) {
+    return this.ctl('evalOverlay', { js });
+  }
+
   // Waits for something to be true in the shell's own page. What it draws follows the app's state
   // a moment later, so a check of the window waits for the window.
   seen(js, what, ms = 5000) {
     return waitFor(() => this.shell(js), ms, what);
   }
 
+  seenOverlay(js, what, ms = 5000) {
+    return waitFor(() => this.overlay(js), ms, what);
+  }
+
   async click(key) {
     await this.seen(`Boolean(document.querySelector('[data-k="${key}"]'))`, `${key} to be drawn`, 3000).catch(() => {});
     return this.shell(`(() => { const el = document.querySelector('[data-k="${key}"]'); if (!el) throw new Error('nothing with data-k=${key}'); el.click(); return true; })()`);
+  }
+
+  async clickOverlay(key) {
+    await this.seenOverlay(`Boolean(document.querySelector('[data-k="${key}"]'))`, `${key} to be drawn in overlay`, 3000).catch(() => {});
+    return this.overlay(`(() => { const el = document.querySelector('[data-k="${key}"]'); if (!el) throw new Error('nothing in overlay with data-k=${key}'); el.click(); return true; })()`);
   }
 
   // A native menu, as the labels a person would read; and choosing an item by the labels on the way to it.
@@ -1524,9 +1541,9 @@ async function browserChecks(site) {
           const visible = pngSize(path.join(folder, shots()[0]));
           check(shotChecks[0], /^127\.0\.0\.1-\d+-\d{8}-\d{6}\.png$/.test(shots()[0]) && visible.width > 200 && visible.height > 100, { name: shots()[0], visible });
           const said = (await app.state()).shell;
-          await app.click('capture-copy');
+          await app.clickOverlay('capture-copy');
           const again = await waitFor(() => /copied the last screenshot again/.test(appLog()), 3000, 'the copy').catch(() => false);
-          check(shotChecks[1], /^Screenshot copied to the clipboard and saved to /.test(said.notice ?? '') && said.canMarkUp === true && again === true && (await app.seen(`document.querySelector('[data-k="capture-copy"]')?.textContent === 'Copied'`, 'the button to say so', 1500).catch(() => false)) === true, said.notice);
+          check(shotChecks[1], /^Screenshot copied to the clipboard and saved to /.test(said.notice ?? '') && said.canMarkUp === true && again === true && (await app.seenOverlay(`document.querySelector('[data-k="capture-copy"]')?.textContent === 'Copied'`, 'the button to say so', 1500).catch(() => false)) === true, said.notice);
           await app.command({ type: 'dismiss-notice' });
 
           const fullRes = await runCapture('the full-page screenshot', 'full', () => shots().length === 2, 10000);
@@ -4042,19 +4059,24 @@ async function bugfixTrioChecks(site) {
 // E2E_ONLY=agents runs only the checks of agents (warp, the bridge, remote warp, the agent
 // line); E2E_ONLY=browser runs only the rest; E2E_ONLY=status runs Pass 3B; E2E_ONLY=media runs Pass 3C;
 // E2E_ONLY=companion runs Pass 3D; E2E_ONLY=props runs Pass 3E; E2E_ONLY=bugfix runs Pass 3G;
-// E2E_ONLY=import runs Import & Migrate.
+// E2E_ONLY=import runs Import & Migrate; E2E_ONLY=rail runs Space Rail & Scrollable Flex Overflow;
+// E2E_ONLY=pinned runs Pinned Sections & Searchable Template Groups;
+// E2E_ONLY=polish runs H6 Site-Fence Scoping, Native Floating Overlay & Tab Close Right/All.
 async function main() {
   const site = await startTestSite();
   const only = process.env.E2E_ONLY ?? '';
   const parts = [];
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'bugfix' && only !== 'import') parts.push(await browserChecks(site));
-  if (only !== 'agents' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'bugfix' && only !== 'import') parts.push(await statusBarChecks(site));
-  if (only !== 'agents' && only !== 'status' && only !== 'companion' && only !== 'props' && only !== 'bugfix' && only !== 'import') parts.push(await mediaControlsChecks(site));
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'props' && only !== 'bugfix' && only !== 'import') parts.push(await companionUiChecks(site));
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'bugfix' && only !== 'import') parts.push(await appPropertiesChecks(site));
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'browser' && only !== 'import') parts.push(await bugfixTrioChecks(site));
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'browser' && only !== 'bugfix') parts.push(await importMigrateChecks({ site, App, check, waitFor, attempt }));
-  if (only !== 'browser' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'bugfix' && only !== 'import') parts.push(await agentChecks({ site, App, check, skip, waitFor, attempt, freePort, listening, sleep, screenLocked, ROOT, FIX, idFromPublicKey }));
+  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await browserChecks(site));
+  if (only !== 'agents' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await statusBarChecks(site));
+  if (only !== 'agents' && only !== 'status' && only !== 'companion' && only !== 'props' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await mediaControlsChecks(site));
+  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'props' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await companionUiChecks(site));
+  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await appPropertiesChecks(site));
+  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'browser' && only !== 'import' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await bugfixTrioChecks(site));
+  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'browser' && only !== 'bugfix' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await importMigrateChecks({ site, App, check, waitFor, attempt }));
+  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'browser' && only !== 'bugfix' && only !== 'import' && only !== 'pinned' && only !== 'polish') parts.push(await railOverflowChecks({ App, check, waitFor, attempt }));
+  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'browser' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'polish') parts.push(await pinnedSearchableGroupsChecks({ site, App, check, waitFor, attempt }));
+  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'browser' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'pinned') parts.push(await polishChecks({ App, check, waitFor, attempt, sleep, screenLocked }));
+  if (only !== 'browser' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await agentChecks({ site, App, check, skip, waitFor, attempt, freePort, listening, sleep, screenLocked, ROOT, FIX, idFromPublicKey }));
   site.close();
   const failed = results.filter((r) => !r.pass);
   const skips = skipped.length ? `, ${skipped.length} skipped` : '';
