@@ -14,6 +14,7 @@ import { cycleInlineAutocomplete, stepInlineAutocomplete, type InlineAutocomplet
 import { formatCount, type CountFrom } from '../core/counts.ts';
 import { PAGE_RADIUS } from '../core/frame.ts';
 import { POLICY_LABELS } from '../core/lifecycle.ts';
+import { hasExactSpaceName, matchesSpaceQuery } from '../core/rail-groups.ts';
 import { inkOn, tones } from '../core/tone.ts';
 import { isDataPngUri } from '../core/icon.ts';
 import { AGENT_MODES, MODE_LABELS, POLICY_NAMES, type AgentMode } from '../core/types.ts';
@@ -39,6 +40,20 @@ const copied = signal(false); // the Copy button on a screenshot's notice was ju
 const dragOver = signal<string | null>(null);
 const volPopOpen = signal(false);
 const dragKind = signal<string | null>(null);
+// Local renderer-only UI state for Searchable Groups (cleared immediately when Privacy Lock engages).
+const groupQueries = signal<Record<string, string>>({});
+const groupShowAll = signal<Record<string, boolean>>({});
+
+function clearGroupQuery(groupId: string): void {
+  if (!groupQueries.value[groupId]) return;
+  const next = { ...groupQueries.value };
+  delete next[groupId];
+  groupQueries.value = next;
+}
+
+function toggleGroupShowAll(groupId: string): void {
+  groupShowAll.value = { ...groupShowAll.value, [groupId]: !groupShowAll.value[groupId] };
+}
 
 const send = (command: Command): void => api.send(command);
 
@@ -287,7 +302,7 @@ const over = (key: string): string => (dragOver.value === key ? ` over k-${dragK
 
 /* ---------- rail ---------- */
 
-function SpaceRow({ s, tiles }: { s: RailSpace; tiles: boolean }) {
+function SpaceRow({ s, tiles, onSelect }: { s: RailSpace; tiles: boolean; onSelect?: () => void }) {
   const ed = editing.value;
   if (ed?.kind === 'space' && ed.id === s.id) {
     return (
@@ -311,7 +326,10 @@ function SpaceRow({ s, tiles }: { s: RailSpace; tiles: boolean }) {
           data-k={`space-${s.id}`}
           aria-current={s.active}
           title={tiles ? `${s.name} (${held} held · 30d hold)` : undefined}
-          onClick={() => send({ type: 'select-space', id: s.id })}
+          onClick={() => {
+          send({ type: 'select-space', id: s.id });
+          onSelect?.();
+        }}
           onContextMenu={menuAt('space', s.id)}
         >
           <span class="ico ghost-ico" dangerouslySetInnerHTML={{ __html: GHOST_SVG }} />
@@ -345,7 +363,10 @@ function SpaceRow({ s, tiles }: { s: RailSpace; tiles: boolean }) {
         title={tiles ? s.name : s.open ? undefined : `${s.name}: not opened yet this session`}
         draggable={arranging()}
         onDragStart={dragStart('space', s.id)}
-        onClick={() => send({ type: 'select-space', id: s.id })}
+        onClick={() => {
+          send({ type: 'select-space', id: s.id });
+          onSelect?.();
+        }}
         onDblClick={() => (editing.value = { kind: 'space', id: s.id })}
         onContextMenu={menuAt('space', s.id)}
       >
@@ -380,7 +401,7 @@ function NewSpace({ group }: { group: string | null }) {
   );
 }
 
-function RailEntry({ item, tiles }: { item: RailItem; tiles: boolean }) {
+function RailEntry({ item, tiles, locked, arrangingNow }: { item: RailItem; tiles: boolean; locked: boolean; arrangingNow: boolean }) {
   const ed = editing.value;
   if (item.kind === 'separator') {
     const key = `sep:${item.id}`;
@@ -397,9 +418,51 @@ function RailEntry({ item, tiles }: { item: RailItem; tiles: boolean }) {
       />
     );
   }
-  const rows = (spaces: RailSpace[], hidden: boolean) => spaces.filter((s) => !hidden || s.active).map((s) => <SpaceRow key={s.id} s={s} tiles={tiles} />);
+  const rows = (spaces: RailSpace[], hidden: boolean, onSelect?: () => void) =>
+    spaces.filter((s) => !hidden || s.active).map((s) => <SpaceRow key={s.id} s={s} tiles={tiles} onSelect={onSelect} />);
   if (item.kind === 'spaces') return <div class="rg-items">{rows(item.spaces, false)}</div>;
+
   const key = `group:${item.id}`;
+  const isSearch = Boolean(item.search);
+  const rawQuery = locked ? '' : (groupQueries.value[item.id] ?? '');
+  const trimmedQuery = rawQuery.trim();
+  const showAll = !locked && Boolean(groupShowAll.value[item.id]);
+  const templates = item.templates ?? [];
+
+  let shownSpaces = item.spaces;
+  let quietCount = 0;
+  let showCreate = false;
+  if (isSearch && !item.collapsed) {
+    if (locked) {
+      // Main process already restricted item.spaces to working-set ∩ (privacy_lock_exempt | kept).
+      shownSpaces = item.spaces;
+    } else if (arrangingNow) {
+      shownSpaces = item.spaces;
+    } else if (trimmedQuery) {
+      shownSpaces = item.spaces.filter((sp) => matchesSpaceQuery(sp, trimmedQuery));
+      showCreate = !hasExactSpaceName(item.spaces, trimmedQuery);
+    } else {
+      const activeSet = item.spaces.filter((sp) => sp.inWorkingSet !== false);
+      quietCount = item.spaces.length - activeSet.length;
+      shownSpaces = showAll ? item.spaces : activeSet;
+    }
+  }
+
+  const tplHint =
+    templates.length === 1
+      ? `with ${templates[0]!.name}`
+      : templates.length > 1
+        ? `with ${templates[0]!.name} +${templates.length - 1}`
+        : '';
+
+  const createInGroup = (): void => {
+    if (locked || !trimmedQuery) return;
+    send({ type: 'add-space', name: trimmedQuery, group: item.id });
+    clearGroupQuery(item.id);
+  };
+
+  const onSelectFromSearch = isSearch && trimmedQuery ? () => clearGroupQuery(item.id) : undefined;
+
   return (
     <>
       {ed?.kind === 'group' && ed.id === item.id ? (
@@ -413,8 +476,10 @@ function RailEntry({ item, tiles }: { item: RailItem; tiles: boolean }) {
         />
       ) : (
         <button
-          class={`rg-h${over(key)}`}
+          class={`rg-h${over(key)}${item.pinned ? ' pinned' : ''}`}
           data-k={`group-${item.id}`}
+          data-pinned={item.pinned ? 'true' : 'false'}
+          data-search={isSearch ? 'true' : 'false'}
           aria-expanded={!item.collapsed}
           draggable={arranging()}
           onDragStart={dragStart('rail', item.id)}
@@ -422,14 +487,85 @@ function RailEntry({ item, tiles }: { item: RailItem; tiles: boolean }) {
           onContextMenu={menuAt('group', item.id)}
           {...dropOn(key, { space: (id) => send({ type: 'move-space', id, group: item.id }), rail: (id) => send({ type: 'move-rail', id, before: item.id }) })}
         >
-          {item.name}
+          <span class="rg-h-l">
+            {item.pinned ? <Icon name="pin" cls="rg-pin" /> : null}
+            <span>{item.name}</span>
+          </span>
           <Icon name="chev" />
         </button>
       )}
-      <div class="rg-items">
-        {rows(item.spaces, item.collapsed)}
+      {isSearch && !item.collapsed ? (
+        <div class={`rg-search${locked ? ' disabled' : ''}`} data-k={`group-search-row-${item.id}`}>
+          <Icon name="search" cls="rg-search-i" />
+          <input
+            class="rg-search-in"
+            data-k={`group-search-${item.id}`}
+            type="text"
+            value={rawQuery}
+            disabled={locked}
+            placeholder={locked ? 'Search locked' : `Find in ${item.name}…`}
+            aria-label={`Find in ${item.name}`}
+            spellcheck={false}
+            onInput={(e) => {
+              if (locked) return;
+              const val = (e.currentTarget as HTMLInputElement).value;
+              groupQueries.value = { ...groupQueries.value, [item.id]: val };
+            }}
+            onKeyDown={(e) => {
+              if (locked) return;
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                clearGroupQuery(item.id);
+                (e.currentTarget as HTMLInputElement).blur();
+              } else if (e.key === 'Enter') {
+                e.preventDefault();
+                if (!trimmedQuery) return;
+                if (shownSpaces.length > 0) {
+                  send({ type: 'select-space', id: shownSpaces[0]!.id });
+                  clearGroupQuery(item.id);
+                } else {
+                  createInGroup();
+                }
+              }
+            }}
+          />
+          {!locked && rawQuery ? (
+            <button
+              type="button"
+              class="rg-search-x"
+              data-k={`group-search-clear-${item.id}`}
+              aria-label={`Clear ${item.name} search`}
+              onClick={() => clearGroupQuery(item.id)}
+            >
+              <Icon name="x" />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {isSearch && !item.collapsed && showCreate ? (
+        <button type="button" class="rg-create" data-k={`group-create-${item.id}`} onClick={createInGroup}>
+          <Icon name="plus" cls="rg-create-i" />
+          <span class="rg-create-t">
+            <span>Create &ldquo;{trimmedQuery}&rdquo;</span>
+            {tplHint ? <small>{tplHint}</small> : null}
+          </span>
+        </button>
+      ) : null}
+      <div class="rg-items" data-k={`group-items-${item.id}`}>
+        {rows(shownSpaces, item.collapsed, onSelectFromSearch)}
         {ed?.kind === 'new-space' && ed.id === item.id ? <NewSpace group={item.id} /> : null}
       </div>
+      {isSearch && !item.collapsed && !locked && !arrangingNow && !trimmedQuery && quietCount > 0 ? (
+        <button
+          type="button"
+          class="rg-quiet"
+          data-k={`group-quiet-toggle-${item.id}`}
+          aria-pressed={showAll}
+          onClick={() => toggleGroupShowAll(item.id)}
+        >
+          {showAll ? 'Hide quiet' : `${quietCount} quiet · Show all`}
+        </button>
+      ) : null}
     </>
   );
 }
@@ -589,8 +725,17 @@ function Rail({ s }: { s: ShellState }) {
   const tiles = s.railMode === 'tiles';
   const ed = editing.value;
   const locked = s.privacyLock;
+  const isLocked = Boolean(locked);
+  useEffect(() => {
+    if (isLocked) {
+      if (Object.keys(groupQueries.value).length) groupQueries.value = {};
+      if (Object.keys(groupShowAll.value).length) groupShowAll.value = {};
+    }
+  }, [isLocked]);
   const built = new Date(s.build.builtAt);
   const when = Number.isNaN(built.getTime()) ? s.build.builtAt : built.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const pinnedItems = s.rail.filter((item) => item.kind === 'group' && item.pinned);
+  const unpinnedItems = s.rail.filter((item) => !(item.kind === 'group' && item.pinned));
   return (
     <aside class={`rail${tiles ? ' tiles' : ''}`} aria-label="Spaces" onContextMenu={locked ? undefined : menuAt('rail', null)}>
       <div class="rail-top drag">
@@ -608,9 +753,16 @@ function Rail({ s }: { s: ShellState }) {
           </button>
         </div>
       </div>
+      {pinnedItems.length > 0 ? (
+        <div class="rail-pinned" data-k="rail-pinned">
+          {pinnedItems.map((item) => (
+            <RailEntry key={item.kind === 'spaces' ? 'pinned' : item.id} item={item} tiles={tiles} locked={isLocked} arrangingNow={s.arranging} />
+          ))}
+        </div>
+      ) : null}
       <div class="rail-scroll">
-        {s.rail.map((item, i) => (
-          <RailEntry key={item.kind === 'spaces' ? `loose-${i}` : item.id} item={item} tiles={tiles} />
+        {unpinnedItems.map((item, i) => (
+          <RailEntry key={item.kind === 'spaces' ? `loose-${i}` : item.id} item={item} tiles={tiles} locked={isLocked} arrangingNow={s.arranging} />
         ))}
         {locked ? (
           <button class="rail-locked" data-k="rail-locked-summary" title="Privacy Lock is active. Click to unlock." onClick={() => send({ type: 'privacy-unlock' })}>

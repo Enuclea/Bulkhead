@@ -6,7 +6,7 @@
 // Keys the app doesn't know are kept as they are, so a newer file isn't damaged by an older build.
 
 import { isSafeDownloadsPath, isValidProxyRule } from '../core/import-safety.ts';
-import type { AgentDef, AgentMode, AppDef, Config, ExtensionDef, PolicyName, RailEntry, SpaceAgentPolicy, SpaceDef, StandingGrantDef } from '../core/types.ts';
+import type { AgentDef, AgentMode, AppDef, Config, ExtensionDef, GroupDef, PolicyName, RailEntry, SpaceAgentPolicy, SpaceDef, StandingGrantDef } from '../core/types.ts';
 import { AGENT_CONNECTS, AGENT_MODES, POLICY_NAMES } from '../core/types.ts';
 import { isPlainText } from '../core/plain.ts';
 import { sitePattern } from '../core/sites.ts';
@@ -371,7 +371,17 @@ export function validateConfig(raw: unknown): { config: Config | null; issues: I
       const g = e.group;
       if (!isObject(g) || typeof g.name !== 'string') return err(`${p}.group`, 'expected { id, name }');
       claimId(g.id, `${p}.group.id`);
-      rail.push({ ...e, group: g as { id: string; name: string; collapsed?: boolean }, spaces: listed(e.spaces) });
+      if (g.collapsed !== undefined && typeof g.collapsed !== 'boolean') err(`${p}.group.collapsed`, 'expected true or false');
+      if (g.pinned !== undefined && typeof g.pinned !== 'boolean') err(`${p}.group.pinned`, 'expected true or false');
+      if (g.search !== undefined && typeof g.search !== 'boolean') err(`${p}.group.search`, 'expected true or false');
+      if (g.recent_window !== undefined) {
+        const min = typeof g.recent_window === 'string' ? parseDuration(g.recent_window) : null;
+        if (min === null || !Number.isFinite(min) || min <= 0) err(`${p}.group.recent_window`, 'expected a positive duration such as 24h or 7d');
+      }
+      if (g.templates !== undefined && !(Array.isArray(g.templates) && g.templates.every((t) => typeof t === 'string'))) {
+        err(`${p}.group.templates`, 'expected a list of template ids');
+      }
+      rail.push({ ...e, group: g as GroupDef, spaces: listed(e.spaces) });
     } else if ('separator' in e) {
       claimId(e.separator, `${p}.separator`);
       rail.push(e as RailEntry);

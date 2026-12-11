@@ -27,6 +27,7 @@ import { AGENT_STATUSES, DEFAULT_AGENT_COLOR, MAX_GRANT_TABS, MAX_NOTE, MAX_OWN_
 import type { AgentEvent, AgentStatus, AgentTarget, BlockedSiteNotice, BlockedSiteStatus, Grant, GrantApp, GrantWhat, SavedPairing, SavedStanding } from './agents.ts';
 import * as layoutOps from '../core/layout.ts';
 import { abbreviation, railOrder, spaceById } from '../core/layout.ts';
+import { computePrivacyLockVisibleSpaceIds, DEFAULT_RECENT_WINDOW, isSpaceInWorkingSet, isSpaceVisibleUnderPrivacyLock, recentWindowMs } from '../core/rail-groups.ts';
 import { decide, protections, resolvePolicy, timesFor, POLICY_LABELS, fmtMin, type Clock, type LifeState } from '../core/lifecycle.ts';
 import { hostOf, isAllowedUrl, toUrl, validateAppUrl, validateTemplateAppUrl } from '../core/address.ts';
 import { autocompleteCandidates, recordVisit, sanitizeSavedHistory, type AutocompleteEntry, type SavedVisit } from '../core/autocomplete.ts';
@@ -378,6 +379,7 @@ export class Browser {
     previousSpaceId: string | null;
     previousWatch: Watch | null;
     previousCompanionOpen: string | null;
+    visibleAtLock: Set<string>;
     onePassword: OnePasswordLockStatus;
     onePasswordDetail: string;
     unlocking: boolean;
@@ -639,16 +641,40 @@ export class Browser {
 
   /* ---------- privacy lock ---------- */
 
+  private isSpaceAudible(spaceId: string): boolean {
+    for (const item of this.items.values()) if (item.spaceId === spaceId && item.protect.audible) return true;
+    return false;
+  }
+
+  private isSpaceLent(spaceId: string): boolean {
+    for (const grant of this.grants.values()) if (grant.what.kind !== 'own' && grant.space === spaceId) return true;
+    return false;
+  }
+
+  private recordSpaceUsed(spaceId: string): void {
+    const map = (this.deps.state.data.spaceLastUsedAt ??= {});
+    map[spaceId] = this.now();
+    this.deps.state.touch();
+  }
+
   // Whether a space (or a real incognito companion side partition) may be seen or interacted with
   // right now. When Privacy Lock is off, every space is allowed. When Privacy Lock is on (an
   // ephemeral screen-share session lock; restarting Bulkhead starts fresh), only spaces marked
-  // `privacy_lock_exempt` (plus the space explicitly kept via "Lock (Keep Current Space)") are
-  // allowed. Configured Space IDs are always checked directly first so a Space whose ID happens to
+  // `privacy_lock_exempt` (plus the space explicitly kept via "Lock (Keep Current Space)") AND
+  // already visible at lock time (for Searchable Groups, in the group's active/recent working set)
+  // are allowed. Configured Space IDs are always checked directly first so a Space whose ID happens to
   // contain `.cg.` can never inherit another Space's exemption.
   isSpaceAllowed(spaceId: string): boolean {
     if (!this.privacyLock) return true;
     const direct = spaceById(this.config, spaceId);
-    if (direct) return this.privacyLock.keptSpaceId === direct.id || Boolean(direct.privacy_lock_exempt);
+    if (direct) {
+      return isSpaceVisibleUnderPrivacyLock({
+        spaceId: direct.id,
+        privacyLockExempt: Boolean(direct.privacy_lock_exempt),
+        keptSpaceId: this.privacyLock.keptSpaceId,
+        visibleAtLock: this.privacyLock.visibleAtLock,
+      });
+    }
     const owner = this.sideOwners.get(spaceId);
     if (owner) return this.isSpaceAllowed(owner);
     const sideMatch = this.companionGroups().find((g) => g.group.incognito && sideKey(g.space.id, g.group.id) === spaceId);
@@ -695,11 +721,27 @@ export class Browser {
     this.noticeCapture = null;
     this.statusUrl = '';
 
+    // Snapshot which spaces were already visible on the rail BEFORE hiding/switching spaces.
+    // For Searchable Groups, only spaces in the group's active/recent working set are eligible
+    // to stay visible (and only if also privacy_lock_exempt or keptSpaceId).
+    const lentSpaceIds = new Set<string>();
+    for (const grant of this.grants.values()) if (grant.what.kind !== 'own') lentSpaceIds.add(grant.space);
+    const audibleSpaceIds = new Set<string>();
+    for (const item of this.items.values()) if (item.protect.audible) audibleSpaceIds.add(item.spaceId);
+    const visibleAtLock = computePrivacyLockVisibleSpaceIds(this.config, {
+      activeSpaceId: previousSpaceId,
+      spaceLastUsedAt: this.deps.state.data.spaceLastUsedAt,
+      lentSpaceIds,
+      audibleSpaceIds,
+      now: this.now(),
+    });
+
     this.privacyLock = {
       keptSpaceId,
       previousSpaceId,
       previousWatch,
       previousCompanionOpen,
+      visibleAtLock,
       onePassword: 'none',
       onePasswordDetail: '',
       unlocking: false,
@@ -936,8 +978,12 @@ export class Browser {
       void this.forgetIncognito(this.panel.open);
       this.panel.open = null;
     }
+    if (focus && this.activeSpace && this.activeSpace !== id && this.spaces.has(this.activeSpace)) {
+      this.recordSpaceUsed(this.activeSpace);
+    }
     this.activeSpace = id;
     this.deps.state.data.activeSpace = id;
+    if (focus) this.recordSpaceUsed(id);
     void this.layout().then(() => focus && this.focusActive());
     this.changed();
   }
@@ -4534,6 +4580,7 @@ export class Browser {
         this.deps.state.data.purge.push(cmd.id);
         delete this.deps.state.data.spaces[cmd.id];
         delete this.deps.state.data.permissions[cmd.id];
+        if (this.deps.state.data.spaceLastUsedAt) delete this.deps.state.data.spaceLastUsedAt[cmd.id];
         this.forgetCertificates(cmd.id);
         this.closed = this.closed.filter((c) => c.spaceId !== cmd.id);
         await this.engine.wipePartition(cmd.id).catch((e) => this.log('space', `wipe failed: ${(e as Error).message}`));
@@ -4767,6 +4814,18 @@ export class Browser {
         if (g && isGroupEntry(g)) this.edit((c) => layoutOps.updateGroup(c, cmd.id, { collapsed: !g.group.collapsed }));
         return;
       }
+      case 'set-group-pinned':
+        if (this.privacyLock) return;
+        this.edit((c) => layoutOps.updateGroup(c, cmd.id, { pinned: cmd.pinned ? true : undefined }));
+        return;
+      case 'set-group-search':
+        if (this.privacyLock) return;
+        this.edit((c) => layoutOps.updateGroup(c, cmd.id, { search: cmd.search ? true : undefined }));
+        return;
+      case 'set-group-template':
+        if (this.privacyLock) return;
+        this.edit((c) => layoutOps.setGroupTemplate(c, cmd.id, cmd.template, cmd.on));
+        return;
       case 'remove-group':
         if (this.privacyLock) return;
         this.edit((c) => layoutOps.removeGroup(c, cmd.id));
@@ -6485,14 +6544,22 @@ export class Browser {
     const now = this.now();
     const config = this.config;
     const locked = Boolean(this.privacyLock);
-    const railSpace = (id: string): RailSpace | null => {
+    const lastUsedMap = this.deps.state.data.spaceLastUsedAt;
+    const templateNames = new Map((config.templates ?? []).map((t) => [t.id, t.name]));
+    const railSpace = (id: string, groupWindowMs?: number): RailSpace | null => {
       if (!this.isSpaceAllowed(id)) return null;
       const s = spaceById(config, id);
       const rt = this.spaces.get(id);
       if (!s || !rt) return null;
-      let audible = false;
-      for (const item of this.items.values()) if (item.spaceId === id && item.protect.audible) audible = true;
+      const audible = this.isSpaceAudible(id);
+      const lent = this.isSpaceLent(id);
       const isGhost = isGhostedSpaceDef(s);
+      const active = isGhost ? (this.cover === 'import-migrate' && this.importGhosted) : id === this.activeSpace;
+      const lastUsedAt = lastUsedMap?.[id] ?? null;
+      const inWorkingSet =
+        groupWindowMs === undefined
+          ? true
+          : isSpaceInWorkingSet({ active, lent, audible, lastUsedAt, now, windowMs: groupWindowMs });
       return {
         id,
         name: s.name,
@@ -6500,7 +6567,7 @@ export class Browser {
         abbr: abbreviation(s.name),
         icon: this.resolveIconValue(s.icon),
         iconBackground: s.icon_background ?? null,
-        active: isGhost ? (this.cover === 'import-migrate' && this.importGhosted) : id === this.activeSpace,
+        active,
         open: rt.opened,
         asleep: rt.asleep,
         audible,
@@ -6509,20 +6576,39 @@ export class Browser {
         hideCompanion: Boolean(s.hide_companion),
         privacyLockExempt: Boolean(s.privacy_lock_exempt),
         tabs: rt.tabs.length,
+        lent,
+        inWorkingSet,
+        lastUsedAt,
         ...(isGhost ? { ghostedExpiresAt: s.ghosted_expires_at ?? null, ghostedCount: ghostedSpaceItemCount(s) } : {}),
       };
     };
     const rawRail: RailItem[] = [];
     for (const e of config.rail) {
       if (isGroupEntry(e)) {
-        const spaces = e.spaces.map(railSpace).filter((s): s is RailSpace => Boolean(s));
+        const search = Boolean(e.group.search);
+        const recentWindow = e.group.recent_window ?? DEFAULT_RECENT_WINDOW;
+        const windowMs = search ? recentWindowMs(e.group.recent_window) : undefined;
+        const spaces = e.spaces.map((id) => railSpace(id, windowMs)).filter((s): s is RailSpace => Boolean(s));
         // While Privacy Lock is active, omit groups with zero visible spaces so group names don't leak.
         if (locked && spaces.length === 0) continue;
-        rawRail.push({ kind: 'group', id: e.group.id, name: e.group.name, collapsed: Boolean(e.group.collapsed), spaces });
+        const templates = (e.group.templates ?? [])
+          .filter((tid) => templateNames.has(tid))
+          .map((tid) => ({ id: tid, name: templateNames.get(tid)! }));
+        rawRail.push({
+          kind: 'group',
+          id: e.group.id,
+          name: e.group.name,
+          collapsed: Boolean(e.group.collapsed),
+          pinned: Boolean(e.group.pinned),
+          search,
+          recentWindow,
+          templates,
+          spaces,
+        });
       } else if (isSeparatorEntry(e)) {
         rawRail.push({ kind: 'separator', id: e.separator });
       } else if ('spaces' in e) {
-        const spaces = e.spaces.map(railSpace).filter((s): s is RailSpace => Boolean(s));
+        const spaces = e.spaces.map((id) => railSpace(id)).filter((s): s is RailSpace => Boolean(s));
         if (locked && spaces.length === 0) continue;
         rawRail.push({ kind: 'spaces', spaces });
       }
