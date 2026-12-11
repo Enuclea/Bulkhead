@@ -10,7 +10,7 @@ import path from 'node:path';
 import { BaseWindow, BrowserWindow, WebContentsView, screen as electronScreen, desktopCapturer, ipcMain, nativeImage, net, session, webFrameMain, type Certificate, type DownloadItem, type Session, type WebContents, type WebFrameMain } from 'electron';
 import type { ActionState, ContextMenuInfo, DebugChannel, DownloadState, Engine, EngineDownload, EngineEvents, EngineView, ExtensionHandle, GuardStop, NavState, PageFacts, Partition, PartitionOptions, Rect, SessionItems, SignInRequest, SleepSnapshot, ViewEvents, ViewGuard } from '../engine/engine.ts';
 import { hostOf, isAllowedUrl } from '../core/address.ts';
-import { mayVisit } from '../core/sites.ts';
+import { mayVisit, siteAllowed } from '../core/sites.ts';
 import { evaluateSiteFenceRequest } from '../core/site-fence.ts';
 import { clampBadge, TrailingBadgeLimiter } from '../core/counts.ts';
 import { clampVolume, isMediaAction, sanitizeReport, TrailingMediaLimiter, type MediaAction, type MediaReport } from '../core/media.ts';
@@ -85,6 +85,11 @@ type PendingSignIn = {
   callback: (user?: string, password?: string) => void;
 };
 
+type InternalFetchEntry = {
+  view: ElectronView;
+  fallbackSites: readonly string[] | null;
+};
+
 type PartitionRecord = Partition & {
   session: Session;
   options: PartitionOptions;
@@ -99,10 +104,11 @@ type PartitionRecord = Partition & {
   strict: Map<string, boolean>;
   // Uploads in flight, by request.
   uploading: Map<number, ElectronView>;
-  // Refcounted in-flight browser-internal session.fetch URLs (e.g. favicons) + their active
-  // Chromium request IDs across redirect hops so they never trigger H6.
-  internalFetches: Map<string, number>;
-  internalFetchIds: Set<number>;
+  // In-flight browser-internal session.fetch owners keyed by initial URL (FIFO) and bound by
+  // Chromium request ID across redirect hops so un-warped favicons never trigger H6 while
+  // site-fenced views' favicons stay strictly inside their owning guard's sites.
+  internalFetches: Map<string, InternalFetchEntry[]>;
+  internalFetchById: Map<number, InternalFetchEntry>;
   // Resolves when the partition may load pages: after an incognito wipe and proxy setup.
   ready: Promise<void>;
 };
@@ -862,7 +868,7 @@ export class ElectronEngine implements Engine {
       strict: new Map(),
       uploading: new Map(),
       internalFetches: new Map(),
-      internalFetchIds: new Set(),
+      internalFetchById: new Map(),
       ready: Promise.resolve(),
     };
     this.partitions.set(spaceId, rec);
@@ -987,7 +993,7 @@ export class ElectronEngine implements Engine {
     this.watchRequests(rec);
     const uploading = rec.uploading;
     const finished = (details: { id: number }): void => {
-      rec.internalFetchIds.delete(details.id);
+      rec.internalFetchById.delete(details.id);
       const v = uploading.get(details.id);
       if (!v) return;
       uploading.delete(details.id);
@@ -1075,10 +1081,25 @@ export class ElectronEngine implements Engine {
         frameUrl = details.frame.url;
       } catch {}
     }
-    const isInternalFetch =
-      details.webContentsId === undefined &&
-      (rec.internalFetchIds.has(details.id) || (rec.internalFetches.get(details.url) ?? 0) > 0);
-    if (isInternalFetch) rec.internalFetchIds.add(details.id);
+    let internalOwnerView: ElectronView | null = null;
+    let internalFetchOwner: { id: string; sites: readonly string[] | null } | null = null;
+    if (details.webContentsId === undefined) {
+      let entry = rec.internalFetchById.get(details.id);
+      const noInitiator = (!details.initiatorOrigin || details.initiatorOrigin === 'null') && !details.referrer;
+      if (!entry && noInitiator) {
+        const queue = rec.internalFetches.get(details.url);
+        if (queue && queue.length > 0) {
+          entry = queue.shift()!;
+          if (!queue.length) rec.internalFetches.delete(details.url);
+          rec.internalFetchById.set(details.id, entry);
+        }
+      }
+      if (entry) {
+        internalOwnerView = entry.view;
+        const sites = entry.view.isDestroyed() ? entry.fallbackSites : (entry.view.guard?.sites ?? null);
+        internalFetchOwner = { id: String(entry.view.id), sites };
+      }
+    }
     const decision = evaluateSiteFenceRequest({
       url: details.url,
       resourceType: details.resourceType,
@@ -1089,13 +1110,14 @@ export class ElectronEngine implements Engine {
       frameUrl,
       view: v ? { id: String(v.id), guarded: Boolean(v.guard), sites: v.guard?.sites ?? null } : null,
       popupOwner: popupOwner && !popupOwner.isDestroyed() ? { id: String(popupOwner.id), sites: popupOwner.guard?.sites ?? null } : null,
-      isInternalFetch,
+      internalFetchOwner,
       held: held.map((hv) => ({ id: String(hv.id), sites: hv.guard?.sites ?? [] })),
     });
     if (!decision.block) return false;
     const byId = new Map<string, ElectronView>();
     if (v) byId.set(String(v.id), v);
     if (popupOwner && !popupOwner.isDestroyed()) byId.set(String(popupOwner.id), popupOwner);
+    if (internalOwnerView && !internalOwnerView.isDestroyed()) byId.set(String(internalOwnerView.id), internalOwnerView);
     for (const hv of held) byId.set(String(hv.id), hv);
     for (const id of decision.targets) {
       const target = byId.get(id);
@@ -1661,36 +1683,91 @@ export class ElectronEngine implements Engine {
     });
   }
 
-  // Browser-internal fetch through a space's session (e.g. favicons), refcounted by initial URL
-  // and tracked across redirect hops by Chromium request ID so H6 never mistakes it for a worker.
-  private async fetchInternal(rec: PartitionRecord, url: string): Promise<Response> {
-    rec.internalFetches.set(url, (rec.internalFetches.get(url) ?? 0) + 1);
+  // Browser-internal fetch through a space's session (e.g. favicons), attributed to its owning
+  // view across redirect hops by Chromium request ID so un-warped favicons never trigger H6 while
+  // fenced views' favicons stay strictly inside their guard sites.
+  private async fetchInternal(rec: PartitionRecord, owner: ElectronView, url: string, init?: RequestInit): Promise<Response> {
+    const entry: InternalFetchEntry = { view: owner, fallbackSites: owner.guard?.sites ?? null };
+    const queue = rec.internalFetches.get(url);
+    if (queue) queue.push(entry);
+    else rec.internalFetches.set(url, [entry]);
     try {
-      return await rec.session.fetch(url);
+      return await rec.session.fetch(url, init);
     } finally {
-      const left = (rec.internalFetches.get(url) ?? 1) - 1;
-      if (left <= 0) rec.internalFetches.delete(url);
-      else rec.internalFetches.set(url, left);
+      const cur = rec.internalFetches.get(url);
+      if (cur) {
+        const idx = cur.indexOf(entry);
+        if (idx >= 0) cur.splice(idx, 1);
+        if (!cur.length) rec.internalFetches.delete(url);
+      }
     }
+  }
+
+  private async decodeFavicon(res: Response): Promise<string | null> {
+    const type = (res.headers.get('content-type') ?? '').split(';')[0]!.trim();
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!res.ok || buf.length === 0 || buf.length > 512 * 1024) return null;
+    const img = nativeImage.createFromBuffer(buf);
+    if (!img.isEmpty()) return `data:image/png;base64,${img.resize({ width: 32, height: 32, quality: 'best' }).toPNG().toString('base64')}`;
+    if (buf.length <= 24 * 1024 && /^image\/(x-icon|vnd\.microsoft\.icon|svg\+xml|gif|webp)$/.test(type)) {
+      return `data:${type};base64,${buf.toString('base64')}`;
+    }
+    return null;
+  }
+
+  // Fetches a favicon for a site-fenced view by validating the initial URL and every redirect hop
+  // against the view's live guard.sites before any out-of-fence request can leave the browser.
+  private async fetchFaviconFenced(rec: PartitionRecord, v: ElectronView, initialUrl: string): Promise<string | null> {
+    let current = initialUrl;
+    const MAX_REDIRECTS = 5;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      if (v.isDestroyed()) return null;
+      const sites = v.guard?.sites ?? null;
+      if (sites && !siteAllowed(sites, current)) {
+        this.stopped(v, 'request', current, 'favicon');
+        return null;
+      }
+      let res: Response;
+      try {
+        res = await this.fetchInternal(rec, v, current, { redirect: 'manual' });
+      } catch {
+        return null;
+      }
+      if (res.type === 'opaqueredirect') return null;
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        if (!loc || hop === MAX_REDIRECTS) return null;
+        let next: string;
+        try {
+          next = new URL(loc, current).href;
+        } catch {
+          return null;
+        }
+        if (!/^https?:/i.test(next)) return null;
+        current = next;
+        continue;
+      }
+      return await this.decodeFavicon(res);
+    }
+    return null;
   }
 
   // A site's icon, fetched through the space's own session so the request carries that identity
   // and no other, and shrunk so a hundred tabs' icons stay small in the saved state.
   private async favicon(rec: PartitionRecord, v: ElectronView, urls: string[]): Promise<void> {
     const url = urls.find((u) => /^https?:/i.test(u));
-    if (!url) return;
+    if (!url || v.isDestroyed()) return;
+    if (v.guard?.sites) {
+      const data = await this.fetchFaviconFenced(rec, v, url);
+      if (!v.isDestroyed()) v.emit('favicon', data);
+      return;
+    }
     const key = `${rec.spaceId} ${url}`;
     if (!this.favicons.has(key)) {
       let data: string | null = null;
       try {
-        const res = await this.fetchInternal(rec, url);
-        const type = (res.headers.get('content-type') ?? '').split(';')[0]!.trim();
-        const buf = Buffer.from(await res.arrayBuffer());
-        if (res.ok && buf.length > 0 && buf.length <= 512 * 1024) {
-          const img = nativeImage.createFromBuffer(buf);
-          if (!img.isEmpty()) data = `data:image/png;base64,${img.resize({ width: 32, height: 32, quality: 'best' }).toPNG().toString('base64')}`;
-          else if (buf.length <= 24 * 1024 && /^image\/(x-icon|vnd\.microsoft\.icon|svg\+xml|gif|webp)$/.test(type)) data = `data:${type};base64,${buf.toString('base64')}`;
-        }
+        const res = await this.fetchInternal(rec, v, url);
+        data = await this.decodeFavicon(res);
       } catch {}
       if (this.favicons.size > 500) this.favicons.clear();
       this.favicons.set(key, data);

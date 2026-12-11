@@ -163,8 +163,6 @@ type Item = {
   loading: boolean;
   nav: NavState;
   error: string | null;
-  // Set while the browser itself is closing the view, so its 'closed' event isn't taken for the
-  // page closing itself.
   // Number of consecutive CDP resume failures on a live frozen view; after a transient retry fails
   // again on a visible view, doResume() snapshots and recreates the view instead of staying stuck.
   resumeFailures?: number;
@@ -1487,7 +1485,7 @@ export class Browser {
           item.view.isDestroyed() ||
           (!item.loading && !item.error && (!item.view.url() || item.view.url() === 'about:blank'))))
     ) {
-      const target = item.state === 'awake' && item.url && isAllowedUrl(item.url) ? item.url : app.url;
+      const target = item.state === 'blank' ? app.url : (this.appFallbackUrl(item) ?? app.url);
       this.load(item, target);
     }
     if (this.cover === 'look' || this.cover === 'switcher') {
@@ -2372,17 +2370,28 @@ export class Browser {
   private appFallbackUrl(item: Item): string | null {
     if (item.kind === 'app') {
       const resolved = this.appOf(item);
-      if (resolved && !resolved.app.needs && isAllowedUrl(resolved.app.url)) return resolved.app.url;
+      if (resolved && !resolved.app.needs) {
+        if (resolved.app.def.mode === 'follow') {
+          if (item.url && item.url !== 'about:blank' && isAllowedUrl(item.url)) return item.url;
+          const space = spaceById(this.config, item.spaceId);
+          const last = space?.incognito ? null : this.deps.state.data.spaces[item.spaceId]?.apps?.[resolved.app.def.id]?.url;
+          if (last && last !== 'about:blank' && isAllowedUrl(last)) return last;
+        }
+        if (isAllowedUrl(resolved.app.url)) return resolved.app.url;
+      }
     } else if (item.kind === 'companion' && item.appId && item.companionGroupId) {
       const found = this.companionGroups().find((g) => g.group.id === item.companionGroupId);
       const app = found?.group.apps.find((a) => a.id === item.appId);
       if (found && app) {
-        const last = found.group.incognito ? null : this.deps.state.data.spaces[item.spaceId]?.apps?.[app.id]?.url;
-        const candidate = app.mode === 'follow' && last && isAllowedUrl(last) ? last : app.url;
-        if (isAllowedUrl(candidate)) return candidate;
+        if (app.mode === 'follow') {
+          if (item.url && item.url !== 'about:blank' && isAllowedUrl(item.url)) return item.url;
+          const last = found.group.incognito ? null : this.deps.state.data.spaces[item.spaceId]?.apps?.[app.id]?.url;
+          if (last && last !== 'about:blank' && isAllowedUrl(last)) return last;
+        }
+        if (isAllowedUrl(app.url)) return app.url;
       }
     }
-    return item.url && isAllowedUrl(item.url) ? item.url : null;
+    return item.url && item.url !== 'about:blank' && isAllowedUrl(item.url) ? item.url : null;
   }
 
   private async doResume(item: Item, why: string): Promise<void> {

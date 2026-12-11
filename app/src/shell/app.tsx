@@ -13,6 +13,7 @@ import { displayUrl, pastedText, validateAppUrl, validateTemplateAppUrl } from '
 import { cycleInlineAutocomplete, stepInlineAutocomplete, type InlineAutocompleteState } from '../core/autocomplete.ts';
 import { formatCount, type CountFrom } from '../core/counts.ts';
 import { PAGE_RADIUS } from '../core/frame.ts';
+import { shouldShowOverlay } from '../core/overlay-bounds.ts';
 import { POLICY_LABELS } from '../core/lifecycle.ts';
 import { hasExactSpaceName, matchesSpaceQuery } from '../core/rail-groups.ts';
 import { inkOn, tones } from '../core/tone.ts';
@@ -2822,7 +2823,9 @@ function OverlayShell() {
     if (width > 0 && height > 0) api.overlaySize?.({ width, height });
   };
 
+  const show = Boolean(s && shouldShowOverlay(s));
   useLayoutEffect(() => {
+    if (!show) return;
     const vp = viewRef.current;
     const st = stackRef.current;
     if (!vp || !st) return;
@@ -2835,9 +2838,9 @@ function OverlayShell() {
       cancelAnimationFrame(raf);
       ro.disconnect();
     };
-  }, [s?.notice, s?.canMarkUp, s?.canOpenDownload, s?.sitePrompts.length, lim.maxWidth, lim.maxHeight, copied.value]);
+  }, [show, s?.notice, s?.canMarkUp, s?.canOpenDownload, s?.sitePrompts.length, lim.maxWidth, lim.maxHeight, copied.value]);
 
-  if (!s || s.region || (!s.notice && !s.sitePrompts.length)) return null;
+  if (!s || !show) return null;
 
   return (
     <div

@@ -240,3 +240,38 @@ test('doResume() failure on a visible frozen App recovers cleanly by recreating/
   assert.ok(liveView && !liveView.destroyed && liveView !== frozenView, 'fresh live view placed on Stage');
   assert.deepEqual(liveView.bounds, STAGE, 'recovered view placed on Stage bounds');
 });
+
+test('follow-mode App with empty snapshot preserves navigated item.url instead of sending user back to home URL', async () => {
+  const { browser } = makeHarness();
+  const appId = 'app:sp-work:app-follow';
+  await browser.dispatch({ type: 'open-app', id: appId });
+  await browser.dispatch({ type: 'navigate', input: 'https://follow.example/deep/ticket/42' });
+  await browser.dispatch({ type: 'new-tab', url: 'https://tab.example/' });
+  await browser.dispatch({ type: 'sleep-item', id: appId });
+  await browser.settle();
+
+  const internalItem = (browser as unknown as { items: Map<string, { state: string; url: string; snapshot: SleepSnapshot | null }> }).items.get(appId)!;
+  assert.equal(internalItem.state, 'sleeping');
+  assert.equal(internalItem.url, 'https://follow.example/deep/ticket/42');
+  internalItem.snapshot = { entries: [], index: 0, url: 'about:blank', title: '', session: null, sleptAt: Date.now() };
+
+  await browser.dispatch({ type: 'open-app', id: appId });
+  await browser.settle();
+  const after = browser.shellState();
+  assert.equal(after.active?.id, appId);
+  assert.equal(after.active?.url, 'https://follow.example/deep/ticket/42');
+
+  // By contrast, a return-mode App with an empty snapshot falls back to its home app.url
+  const retId = 'app:sp-work:app-return';
+  await browser.dispatch({ type: 'open-app', id: retId });
+  await browser.dispatch({ type: 'navigate', input: 'https://return.example/subpage' });
+  await browser.dispatch({ type: 'new-tab', url: 'https://tab.example/' });
+  await browser.dispatch({ type: 'sleep-item', id: retId });
+  await browser.settle();
+  const retItem = (browser as unknown as { items: Map<string, { state: string; url: string; snapshot: SleepSnapshot | null }> }).items.get(retId)!;
+  retItem.snapshot = { entries: [], index: 0, url: 'about:blank', title: '', session: null, sleptAt: Date.now() };
+
+  await browser.dispatch({ type: 'open-app', id: retId });
+  await browser.settle();
+  assert.equal(browser.shellState().active?.url, 'https://return.example/home');
+});

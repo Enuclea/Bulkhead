@@ -89,16 +89,8 @@ export async function startControl(deps: Deps): Promise<void> {
       await browser.settle();
       return true;
     },
-    // Runs in the shell UI (routing overlay-only selectors to the floating overlay view so existing
-    // notice & site-prompt DOM assertions keep working transparently).
-    evalShell: ({ js }) => {
-      const code = String(js);
-      const isOverlayQuery =
-        /data-k=["'](?:site-prompt|site-prompts|sp-allow|sp-remember|sp-deny|sp-agent|sp-title|sp-site|sp-types|sp-policy|capture-copy|mark-up|capture-show|download-open|download-show|notice|notice-dismiss)["']/.test(code) &&
-        !/data-k=["'](?:stage|companion-stage)["']/.test(code);
-      const target = isOverlayQuery ? deps.overlay.webContents : shell;
-      return target.executeJavaScript(code, true);
-    },
+    // Runs strictly in the shell UI (use evalOverlay to inspect the floating overlay view).
+    evalShell: ({ js }) => shell.executeJavaScript(String(js), true),
     evalOverlay: ({ js }) => deps.overlay.webContents.executeJavaScript(String(js), true),
     overlayInfo: () => deps.overlay.info(),
     captureWindow: async ({ file }) => {

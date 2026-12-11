@@ -1722,8 +1722,8 @@ export async function agentChecks(h) {
         );
 
         // 2) Clicking Allow & Remember persists exact host on AppDef.sites, reloads page, manifest succeeds, sibling subdomain + loopback stay blocked, and future warp inherits cdn-a.
-        await app.seen(`Boolean(document.querySelector('[data-k="site-prompt"][data-site="cdn-a.app-assets.test"] [data-k="sp-remember"]'))`, 'Allow & Remember button in DOM');
-        await dom(`document.querySelector('[data-k="site-prompt"][data-site="cdn-a.app-assets.test"] [data-k="sp-remember"]').click()`);
+        await app.seenOverlay(`Boolean(document.querySelector('[data-k="site-prompt"][data-site="cdn-a.app-assets.test"] [data-k="sp-remember"]'))`, 'Allow & Remember button in overlay DOM');
+        await app.overlay(`document.querySelector('[data-k="site-prompt"][data-site="cdn-a.app-assets.test"] [data-k="sp-remember"]').click()`);
         await waitFor(async () => (await state()).shell.sitePrompts.length === 0, 5000, 'prompt to clear after Allow & Remember');
         await waitFor(async () => (await app.page(P1, 'document.getElementById("pane")?.textContent')) === 'TRANSACTIONS_LOADED', 8000, 'reloaded app to render manifest content');
         await waitFor(() => /sites:[\s\S]*cdn-a\.app-assets\.test/.test(fs.readFileSync(env.config, 'utf8')), 4000, 'config flush with exact host on AppDef.sites');
@@ -1740,8 +1740,8 @@ export async function agentChecks(h) {
         const sibPost = await app.page(P1, `window.__tryPost(${JSON.stringify(siblingUrl)})`);
         await app.page(P1, `window.__tryFrame(${JSON.stringify(siblingUrl)})`);
         const loopPost = await app.page(P1, `window.__tryPost(${JSON.stringify(loopbackUrl)})`);
-        await app.seen(`Boolean(document.querySelector('[data-k="site-prompt"][data-site="[::1]"]'))`, 'loopback policy_blocked prompt in DOM');
-        const loopDom = await dom(`(() => {
+        await app.seenOverlay(`Boolean(document.querySelector('[data-k="site-prompt"][data-site="[::1]"]'))`, 'loopback policy_blocked prompt in overlay DOM');
+        const loopDom = await app.overlay(`(() => {
           const p = document.querySelector('[data-k="site-prompt"][data-site="[::1]"]');
           return p ? { status: p.dataset.status, allow: Boolean(p.querySelector('[data-k="sp-allow"]')), remember: Boolean(p.querySelector('[data-k="sp-remember"]')), policy: Boolean(p.querySelector('[data-k="sp-policy"]')) } : null;
         })()`);
@@ -1780,8 +1780,8 @@ export async function agentChecks(h) {
         const tabGrant = (await lent()).find((g) => g.items.includes(work.id));
         await rm.call('navigate', { tab: work.id, url: mfeUrl });
         await waitFor(async () => (await app.page(work.id, 'document.getElementById("pane")?.textContent')) === 'BLOCKED', 6000, 'generic tab manifest blocked');
-        await app.seen(`Boolean(document.querySelector('[data-k="site-prompt"][data-site="cdn-a.app-assets.test"]'))`, 'generic tab prompt in DOM');
-        const tabPromptDom = await dom(`(() => {
+        await app.seenOverlay(`Boolean(document.querySelector('[data-k="site-prompt"][data-site="cdn-a.app-assets.test"]'))`, 'generic tab prompt in overlay DOM');
+        const tabPromptDom = await app.overlay(`(() => {
           const p = document.querySelector('[data-k="site-prompt"][data-site="cdn-a.app-assets.test"]');
           return p ? { allow: Boolean(p.querySelector('[data-k="sp-allow"]')), remember: Boolean(p.querySelector('[data-k="sp-remember"]')), deny: Boolean(p.querySelector('[data-k="sp-deny"]')), title: p.querySelector('[data-k="sp-title"]')?.textContent ?? '' } : null;
         })()`);
@@ -1796,14 +1796,14 @@ export async function agentChecks(h) {
         await app.command({ type: 'dismiss-notice' });
 
         // Click Allow (once) on generic tab: works for this grant only.
-        await app.seen(`Boolean(document.querySelector('[data-k="site-prompt"][data-site="cdn-a.app-assets.test"] [data-k="sp-allow"]'))`, 'Allow button in DOM');
-        await dom(`document.querySelector('[data-k="site-prompt"][data-site="cdn-a.app-assets.test"] [data-k="sp-allow"]').click()`);
+        await app.seenOverlay(`Boolean(document.querySelector('[data-k="site-prompt"][data-site="cdn-a.app-assets.test"] [data-k="sp-allow"]'))`, 'Allow button in overlay DOM');
+        await app.overlay(`document.querySelector('[data-k="site-prompt"][data-site="cdn-a.app-assets.test"] [data-k="sp-allow"]').click()`);
         await waitFor(async () => (await app.page(work.id, 'document.getElementById("pane")?.textContent')) === 'TRANSACTIONS_LOADED', 8000, 'generic tab to render after Allow once');
 
         // Deny on sibling host cdn-b.app-assets.test: dismisses UI, suppresses repeat prompts, and reports denied by user to agent.
         await app.page(work.id, `window.__loadManifest(${JSON.stringify(siblingUrl)})`);
-        await app.seen(`Boolean(document.querySelector('[data-k="site-prompt"][data-site="cdn-b.app-assets.test"] [data-k="sp-deny"]'))`, 'Deny button for cdn-b in DOM');
-        await dom(`document.querySelector('[data-k="site-prompt"][data-site="cdn-b.app-assets.test"] [data-k="sp-deny"]').click()`);
+        await app.seenOverlay(`Boolean(document.querySelector('[data-k="site-prompt"][data-site="cdn-b.app-assets.test"] [data-k="sp-deny"]'))`, 'Deny button for cdn-b in overlay DOM');
+        await app.overlay(`document.querySelector('[data-k="site-prompt"][data-site="cdn-b.app-assets.test"] [data-k="sp-deny"]').click()`);
         await waitFor(async () => (await state()).shell.sitePrompts.length === 0, 4000, 'denied prompt to dismiss');
         await app.page(work.id, `window.__loadManifest(${JSON.stringify(siblingUrl)})`);
         await nap(300);
@@ -1825,12 +1825,12 @@ export async function agentChecks(h) {
         await waitFor(async () => (await state()).shell.sitePrompts.some((p) => p.site === cdnA), 5000, 'cdn-a prompt to reappear on fresh tab warp');
         await app.command({ type: 'kill-switch' });
         await waitFor(async () => (await lent()).length === 0 && (await state()).shell.sitePrompts.length === 0, 5000, 'kill switch to clear prompts');
-        await app.seen(`document.querySelectorAll('[data-k="site-prompt"]').length === 0`, 'site-prompt DOM cleared after kill switch');
+        await app.seenOverlay(`document.querySelectorAll('[data-k="site-prompt"]').length === 0`, 'site-prompt overlay DOM cleared after kill switch');
         await app.choose('agents', null, 'MCP On');
         await waitFor(async () => (await agents()).mcp.on === true, 4000, 'MCP re-enabled before Onboard subtest');
         check(
           'generic tab Allow (once) does not persist across warps, and Kill Switch immediately clears open allow prompts',
-          JSON.stringify(tabGrant2?.sites) === JSON.stringify(['127.0.0.1']) && (await state()).shell.sitePrompts.length === 0 && (await dom(`document.querySelectorAll('[data-k="site-prompt"]').length`)) === 0,
+          JSON.stringify(tabGrant2?.sites) === JSON.stringify(['127.0.0.1']) && (await state()).shell.sitePrompts.length === 0 && (await app.overlay(`document.querySelectorAll('[data-k="site-prompt"]').length`)) === 0,
           { sites: tabGrant2?.sites, prompts: (await state()).shell.sitePrompts.length },
         );
         await app.command({ type: 'dismiss-notice' });
@@ -1867,7 +1867,7 @@ export async function agentChecks(h) {
         const tightenedGrant = (await lent()).find((g) => g.items.includes(P1));
         await rm.call('navigate', { tab: P1, url: mfeUrl });
         await waitFor(async () => (await app.page(P1, 'document.getElementById("pane")?.textContent')) === 'BLOCKED', 6000, 'removed site blocked again on live grant');
-        await app.seen(`Boolean(document.querySelector('[data-k="site-prompt"][data-site="cdn-a.app-assets.test"] [data-k="sp-remember"]'))`, 'prompt reappeared after site removal');
+        await app.seenOverlay(`Boolean(document.querySelector('[data-k="site-prompt"][data-site="cdn-a.app-assets.test"] [data-k="sp-remember"]'))`, 'prompt reappeared after site removal');
         check(
           'App settings lists remembered sites with Remove; removing clears config, tightens active grant immediately, and blocks the host again',
           Array.isArray(tightenedGrant?.sites) && !tightenedGrant.sites.includes(cdnA) && !/cdn-a\.app-assets\.test/.test(fs.readFileSync(env.config, 'utf8')),
@@ -1875,7 +1875,7 @@ export async function agentChecks(h) {
         );
 
         // 7) Pass 2 — Group Template carry-over: Allow & Remember on P1, promote grp-ops to template, place in sp-bravo (fenced) -> sp-alpha inherits, sp-bravo stays strictly clamped!
-        await dom(`document.querySelector('[data-k="site-prompt"][data-site="cdn-a.app-assets.test"] [data-k="sp-remember"]').click()`);
+        await app.overlay(`document.querySelector('[data-k="site-prompt"][data-site="cdn-a.app-assets.test"] [data-k="sp-remember"]').click()`);
         await waitFor(async () => (await app.page(P1, 'document.getElementById("pane")?.textContent')) === 'TRANSACTIONS_LOADED', 8000, 'P1 re-remembered before template promotion');
         await app.command({ type: 'return', id: P1 });
         await waitFor(async () => (await lent()).length === 0, 5000, 'P1 returned before template-from-group');
@@ -1901,7 +1901,7 @@ export async function agentChecks(h) {
         const tplGrantBravo = (await lent()).find((g) => g.items.includes(P1_BRAVO));
         await app.page(P1_BRAVO, `location.href = ${JSON.stringify(mfeUrl)}`);
         await waitFor(async () => (await app.page(P1_BRAVO, 'document.getElementById("pane")?.textContent')) === 'BLOCKED', 6000, 'Bravo template app clamped by space policy');
-        await app.seen(`Boolean(document.querySelector('[data-k="site-prompt"][data-site="cdn-a.app-assets.test"][data-status="policy_blocked"]'))`, 'Bravo policy_blocked prompt for template site');
+        await app.seenOverlay(`Boolean(document.querySelector('[data-k="site-prompt"][data-site="cdn-a.app-assets.test"][data-status="policy_blocked"]'))`, 'Bravo policy_blocked prompt for template site');
         check(
           'Group Template carries AppDef.sites to unrestricted spaces while target Space agent.navigation strictly clamps it',
           Boolean(tplGrantAlpha?.sites?.includes(cdnA)) && JSON.stringify(tplGrantBravo?.sites) === JSON.stringify(['127.0.0.1']),

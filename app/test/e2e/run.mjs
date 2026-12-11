@@ -338,15 +338,29 @@ class App {
     return this.ctl('evalShell', { js });
   }
 
+  // In the floating overlay UI (notices & bot site prompts).
+  overlay(js) {
+    return this.ctl('evalOverlay', { js });
+  }
+
   // Waits for something to be true in the shell's own page. What it draws follows the app's state
   // a moment later, so a check of the window waits for the window.
   seen(js, what, ms = 5000) {
     return waitFor(() => this.shell(js), ms, what);
   }
 
+  seenOverlay(js, what, ms = 5000) {
+    return waitFor(() => this.overlay(js), ms, what);
+  }
+
   async click(key) {
     await this.seen(`Boolean(document.querySelector('[data-k="${key}"]'))`, `${key} to be drawn`, 3000).catch(() => {});
     return this.shell(`(() => { const el = document.querySelector('[data-k="${key}"]'); if (!el) throw new Error('nothing with data-k=${key}'); el.click(); return true; })()`);
+  }
+
+  async clickOverlay(key) {
+    await this.seenOverlay(`Boolean(document.querySelector('[data-k="${key}"]'))`, `${key} to be drawn in overlay`, 3000).catch(() => {});
+    return this.overlay(`(() => { const el = document.querySelector('[data-k="${key}"]'); if (!el) throw new Error('nothing in overlay with data-k=${key}'); el.click(); return true; })()`);
   }
 
   // A native menu, as the labels a person would read; and choosing an item by the labels on the way to it.
@@ -1527,9 +1541,9 @@ async function browserChecks(site) {
           const visible = pngSize(path.join(folder, shots()[0]));
           check(shotChecks[0], /^127\.0\.0\.1-\d+-\d{8}-\d{6}\.png$/.test(shots()[0]) && visible.width > 200 && visible.height > 100, { name: shots()[0], visible });
           const said = (await app.state()).shell;
-          await app.click('capture-copy');
+          await app.clickOverlay('capture-copy');
           const again = await waitFor(() => /copied the last screenshot again/.test(appLog()), 3000, 'the copy').catch(() => false);
-          check(shotChecks[1], /^Screenshot copied to the clipboard and saved to /.test(said.notice ?? '') && said.canMarkUp === true && again === true && (await app.seen(`document.querySelector('[data-k="capture-copy"]')?.textContent === 'Copied'`, 'the button to say so', 1500).catch(() => false)) === true, said.notice);
+          check(shotChecks[1], /^Screenshot copied to the clipboard and saved to /.test(said.notice ?? '') && said.canMarkUp === true && again === true && (await app.seenOverlay(`document.querySelector('[data-k="capture-copy"]')?.textContent === 'Copied'`, 'the button to say so', 1500).catch(() => false)) === true, said.notice);
           await app.command({ type: 'dismiss-notice' });
 
           const fullRes = await runCapture('the full-page screenshot', 'full', () => shots().length === 2, 10000);

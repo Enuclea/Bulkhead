@@ -5,7 +5,7 @@
 import { WebContentsView, type BrowserWindow, type WebContents } from 'electron';
 import type { ShellState } from '../browser/shell-state.ts';
 import type { Rect } from '../engine/engine.ts';
-import { computeOverlayBounds, computeOverlayLimits, type OverlaySize } from '../core/overlay-bounds.ts';
+import { computeOverlayBounds, computeOverlayLimits, shouldShowOverlay, type OverlaySize } from '../core/overlay-bounds.ts';
 
 export type OverlayInfo = {
   attached: boolean;
@@ -113,7 +113,7 @@ export class OverlayController {
 
   sync(s: ShellState): void {
     this.lastState = s;
-    const want = Boolean((s.notice || s.sitePrompts.length > 0) && !s.region);
+    const want = shouldShowOverlay(s);
     if (this.ready && !this.webContents.isDestroyed()) {
       this.sendLimits();
       this.webContents.send('shell:state', s);

@@ -24,17 +24,46 @@ test('un-warped tracked view is never blocked even while another view in the Spa
   assert.deepEqual(res, { block: false });
 });
 
-test('browser-internal session.fetch (favicon) is never blocked or prompted by H6', () => {
+test('browser-internal session.fetch (favicon) from an un-fenced view is never blocked or prompted by H6', () => {
   const res = evaluateSiteFenceRequest({
     url: 'https://console.aws.amazon.com/favicon.ico',
     resourceType: 'other',
     webContentsId: undefined,
     initiatorOrigin: undefined,
     referrer: '',
-    isInternalFetch: true,
+    internalFetchOwner: { id: '42', sites: null },
     held: HELD_UNIFI,
   });
   assert.deepEqual(res, { block: false });
+});
+
+test('browser-internal session.fetch (favicon) from a site-fenced lent view is strictly fenced (direct and redirect hops)', () => {
+  const inFence = evaluateSiteFenceRequest({
+    url: 'https://unifi.ui.com/favicon.ico',
+    resourceType: 'other',
+    webContentsId: undefined,
+    initiatorOrigin: undefined,
+    referrer: '',
+    internalFetchOwner: { id: 'view-lent-unifi', sites: ['unifi.ui.com'] },
+    held: HELD_TWO,
+  });
+  assert.deepEqual(inFence, { block: false });
+
+  const exfil = evaluateSiteFenceRequest({
+    url: 'https://evil-fav.example/leak?d=SECRET',
+    resourceType: 'other',
+    webContentsId: undefined,
+    initiatorOrigin: undefined,
+    referrer: '',
+    internalFetchOwner: { id: 'view-lent-unifi', sites: ['unifi.ui.com'] },
+    held: HELD_TWO,
+  });
+  assert.deepEqual(exfil, {
+    block: true,
+    what: 'request',
+    detail: 'favicon',
+    targets: ['view-lent-unifi'],
+  });
 });
 
 test('user-opened popup BrowserWindow (OAuth / SSO) belonging to an un-guarded view is never blocked by H6', () => {

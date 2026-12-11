@@ -33,8 +33,8 @@ export type SiteFenceRequest = {
   view?: { id: string; guarded: boolean; sites: readonly string[] | null } | null;
   // Known owner view when webContentsId belongs to a user-opened popup BrowserWindow.
   popupOwner?: { id: string; sites: readonly string[] | null } | null;
-  // True when this request matches an in-flight browser-internal session.fetch (e.g., favicon).
-  isInternalFetch?: boolean;
+  // Known owner view when this request matches an in-flight browser-internal session.fetch (e.g., favicon).
+  internalFetchOwner?: { id: string; sites: readonly string[] | null } | null;
   // All live site-fenced held views in the same Space partition.
   held: readonly HeldViewSpec[];
 };
@@ -85,9 +85,15 @@ export function evaluateSiteFenceRequest(req: SiteFenceRequest): SiteFenceDecisi
     return { block: true, what: 'request', detail: req.resourceType, targets: [req.popupOwner.id] };
   }
 
-  // 3. Browser-internal session.fetch (such as favicon retrieval).
-  if (req.webContentsId === undefined && req.isInternalFetch) {
-    return { block: false };
+  // 3. Browser-internal session.fetch (such as favicon retrieval) attributed to its owning view.
+  //    Un-fenced views' favicons pass freely without triggering H6; site-fenced views' favicons
+  //    (and every redirect hop) stay strictly inside that owner's guard sites.
+  if (req.webContentsId === undefined && req.internalFetchOwner) {
+    const sites = req.internalFetchOwner.sites;
+    if (!sites || siteAllowed(sites, req.url)) {
+      return { block: false };
+    }
+    return { block: true, what: 'request', detail: 'favicon', targets: [req.internalFetchOwner.id] };
   }
 
   const initiator = req.initiatorOrigin && req.initiatorOrigin !== 'null' ? req.initiatorOrigin : originOf(req.referrer);

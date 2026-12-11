@@ -2,7 +2,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeOverlayBounds, computeOverlayLimits } from '../../src/core/overlay-bounds.ts';
+import { computeOverlayBounds, computeOverlayLimits, shouldShowOverlay } from '../../src/core/overlay-bounds.ts';
 
 test('overlay anchors in the upper-right of the stage area with tight bounds', () => {
   const win = { width: 1360, height: 900 };
@@ -35,4 +35,22 @@ test('overlay falls back cleanly when stage rect is unavailable', () => {
   assert.equal(b.height, 80);
   assert.equal(b.x, 1000 - 12 - 320);
   assert.equal(b.y, 88);
+});
+
+test('shouldShowOverlay hides the floating overlay whenever any full-stage cover is active', () => {
+  assert.equal(shouldShowOverlay({ notice: null, sitePrompts: [] }), false);
+  assert.equal(shouldShowOverlay({ notice: 'Saved screenshot', sitePrompts: [] }), true);
+  assert.equal(shouldShowOverlay({ notice: null, sitePrompts: [{ site: 'a.test' }] }), true);
+
+  for (const cover of ['switcher', 'region', 'markup', 'look', 'importMigrate'] as const) {
+    assert.equal(
+      shouldShowOverlay({
+        notice: 'Saved screenshot',
+        sitePrompts: [{ site: 'a.test' }],
+        [cover]: { active: true },
+      }),
+      false,
+      `overlay must hide while ${cover} cover is active`,
+    );
+  }
 });

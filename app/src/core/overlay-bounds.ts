@@ -7,12 +7,30 @@ import type { Rect } from '../engine/engine.ts';
 
 export type WindowSize = { width: number; height: number };
 export type OverlaySize = { width: number; height: number };
+export type OverlayVisibilityInput = {
+  notice?: string | null;
+  sitePrompts?: readonly unknown[] | null;
+  switcher?: unknown;
+  region?: unknown;
+  markup?: unknown;
+  look?: unknown;
+  importMigrate?: unknown;
+};
 export type OverlayLimits = {
   maxWidth: number;
   maxHeight: number;
   anchorRight: number;
   anchorTop: number;
 };
+
+// Floating overlay is shown only when there is a notice or site prompt AND no full-stage shell
+// cover (switcher, region capture, Mark Up editor, Look panel, Import & Migrate) is active.
+export function shouldShowOverlay(s: OverlayVisibilityInput): boolean {
+  const hasContent = Boolean(s.notice || (s.sitePrompts && s.sitePrompts.length > 0));
+  if (!hasContent) return false;
+  if (s.switcher || s.region || s.markup || s.look || s.importMigrate) return false;
+  return true;
+}
 
 const EDGE_MARGIN = 8;
 const STAGE_RIGHT_INSET = 12;
