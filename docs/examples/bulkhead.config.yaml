@@ -68,10 +68,16 @@ templates:                                # golden images: placements are read-o
       - { id: app-m365-azure,  name: Azure,        url: "https://portal.azure.com/#@{{tenant.domain}}/", mode: return }
 
 rail:                                     # explicit order: what you see is what's saved
-  - group: { id: grp-internal, name: Internal, collapsed: false }
+  - group: { id: grp-internal, name: Internal, collapsed: false, pinned: true }   # pinned groups stay fixed at the top of the rail
     spaces: [sp-ops, sp-personal]
   - separator: sep-1
-  - group: { id: grp-clients, name: Clients, collapsed: false }
+  - group:
+      id: grp-clients
+      name: Clients
+      collapsed: false
+      search: true                        # live search + working-set folding (active/recent/open spaces shown; quiet ones under "Show all")
+      recent_window: "24h"                # spaces used within this window stay in the working set (e.g. 24h, 7d)
+      templates: [tpl-m365]               # new spaces created from this group's "+ Create" action inherit these templates
     spaces: [sp-contoso, sp-fabrikam, sp-northwind]
   - separator: sep-2
   - spaces: [sp-scratch]

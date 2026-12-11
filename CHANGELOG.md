@@ -2,6 +2,18 @@
 
 All notable changes to Bulkhead are documented here.
 
+## [0.3.0] - 2026-12-11 - Public Alpha
+
+### Added
+- **Pinned Sections & Searchable Template Groups:** 3-zone Space Rail layout with pinned top sections (`pinned: true`), scrollable middle rail, and fixed bottom Agents tray. Groups can enable live search & working-set folding (`search: true`, `recent_window`, plus inline **+ Create** and **Show all**) and default group `templates: [...]` inherited by newly created Spaces. Runtime `lastUsedAt` timestamps are tracked in `state.json` with zero YAML churn, and Privacy Lock strictly conceals non-exempt Spaces and blocks locked search/create actions.
+- **Native Floating Overlay (#14):** Dedicated transparent topmost `WebContentsView` overlay for notices, screenshot bars (**Copy**, **Mark Up**, **Show**, **Dismiss**), download notices (**Open**, **Show in Finder**, **Dismiss**), and Agent Warp site-access prompts (**Allow**, **Allow & Remember**, **Deny**). Renders cleanly above active Stage and Companion pages with exact 0px layout shift, tight hit-test bounds, zero focus stealing, idle detachment, and automatic hiding whenever full-stage covers (Quick Switcher, Region Capture, Mark Up, Look, or Import & Migrate) are active.
+- **Tab Right-Click Menu — Close Tabs to the Right & Close All Tabs:** Added **Close Tabs to the Right** and **Close All Tabs** immediately below **Close Tab** on non-lent tabs with accurate enabled states, server-side Privacy Lock enforcement, lent-tab and Space/Companion App protection, `beforeunload` respect, and **Reopen Closed Tab** support.
+
+### Fixed
+- **Space Rail Flex-Shrink Overlap (#12):** Prevented rail groups and Space tiles from collapsing or overlapping vertically when the Space Rail overflows.
+- **Agent Site-Fence Scoping on Un-Warped Tabs (#13):** Scoped `H6` partition request enforcement so un-warped user tabs in the same Space as a lent, site-fenced tab suffer zero blocked requests or bogus site-access prompts across favicons, ServiceWorker registrations/updates/fetches, SharedWorkers, DedicatedWorkers, user OAuth/SSO popup windows, and Chrome extensions — while keeping lent-origin ServiceWorker exfiltration and lent direct/redirected favicon exfiltration strictly blocked.
+- **Sleeping & Frozen App Wake Recovery (#15):** Hardened `navigationHistory.restore` commit detection with timeout and `loadURL` recovery, preserved `follow`-mode URLs (and `return`-mode home fallback) on empty/blank App snapshots, added immediate loading feedback and rapid double-click race protection, and recovered frozen Apps cleanly after persistent CDP resume failures.
+
 ## [0.2.0] - 2026-12-10 - Public Alpha
 
 ### Added

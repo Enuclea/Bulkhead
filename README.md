@@ -48,7 +48,7 @@ Verify a downloaded DMG before opening it:
 
 ```bash
 shasum -a 256 -c SHA256SUMS.txt
-gh attestation verify Bulkhead-0.2.0-arm64.dmg --repo Enuclea/Bulkhead
+gh attestation verify Bulkhead-0.3.0-arm64.dmg --repo Enuclea/Bulkhead
 ```
 
 New to Bulkhead? Grab the printable **[Quick-Start Guide (PDF, 4 pages)](docs/Bulkhead-Quick-Start-Guide-v0.2.0.pdf)** for Spaces, Companion, Agent Warp, Privacy Lock, Import & Migrate, and keyboard shortcuts.
