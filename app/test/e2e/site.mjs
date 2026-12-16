@@ -579,9 +579,41 @@ if (cdn) void window.__loadManifest(cdn);
         res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="notes.txt"', 'content-length': body.length, 'cache-control': 'no-store' });
         return res.end(body);
       }
-      case '/go':
-        // Sends the browser on to another address, as a sign-in does.
-        return send(302, '', { location: url.searchParams.get('to') ?? '/' });
+      case '/go': {
+        // Sends the browser on to another address, as a sign-in does. Optional `cookie` sets a
+        // session cookie on the redirect response (as OAuth/ServiceLogin does).
+        const headers = { location: url.searchParams.get('to') ?? '/' };
+        const cookie = url.searchParams.get('cookie');
+        if (cookie) headers['set-cookie'] = `${cookie}; Path=/`;
+        return send(302, '', headers);
+      }
+      case '/go307': {
+        // A 307 Temporary Redirect that must keep method + body across host boundaries (as SAML/OAuth POST callbacks do).
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => send(307, '', { location: url.searchParams.get('to') ?? '/' }));
+        return undefined;
+      }
+      case '/hints-post': {
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+          const body = Buffer.concat(chunks).toString('utf8');
+          const sent = { method: req.method, body, headers: req.headers, order: req.rawHeaders.filter((_, i) => i % 2 === 0).map((n) => n.toLowerCase()) };
+          send(200, page('Hints POST', `<h1>Hints POST</h1><script>window.__sent = ${JSON.stringify(sent).replace(/</g, '\\u003c')}</script>`));
+        });
+        return undefined;
+      }
+      case '/post-form': {
+        const action = url.searchParams.get('action') ?? '/';
+        return send(
+          200,
+          page(
+            'Post form',
+            `<form id="f" method="POST" action="${action.replace(/"/g, '&quot;')}"><input name="state" value="oauth-ok"><button id="go" type="submit">Go</button></form>`,
+          ),
+        );
+      }
       case '/hints.json':
         // The headers a script's request came with, readable from any site.
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*' });
