@@ -10,7 +10,7 @@ import type { ActionState } from '../engine/engine.ts';
 import { MAX_NOTE, ONBOARD_APP_PROMPT } from '../browser/agents.ts';
 import type { AgentItemView, AgentView, AppView, CertificateView, Command, CompanionView, CountView, LentMark, LinkPickerView, LookView, MediaView, RailItem, RailSpace, SettingsView, ShellState, SwitcherEntry, TabView, WarpView, WatchView } from '../browser/shell-state.ts';
 import { displayUrl, pastedText, validateAppUrl, validateTemplateAppUrl } from '../core/address.ts';
-import { splitUrlForDisplay } from '../core/link-router.ts';
+import { redactUrlForDisplay, splitUrlForDisplay } from '../core/link-router.ts';
 import { cycleInlineAutocomplete, stepInlineAutocomplete, type InlineAutocompleteState } from '../core/autocomplete.ts';
 import { formatCount, type CountFrom } from '../core/counts.ts';
 import { PAGE_RADIUS } from '../core/frame.ts';
@@ -1777,11 +1777,13 @@ function LinkPicker({ p }: { p: LinkPickerView }) {
   const shown = p.spaces.filter((sp) => words.every((w) => sp.name.toLowerCase().includes(w)));
   const at = Math.min(selectedIdx, Math.max(0, shown.length - 1));
   const current = shown[at] ?? null;
-  const parts = splitUrlForDisplay(p.url);
+  const safeUrl = redactUrlForDisplay(p.url);
+  const parts = splitUrlForDisplay(safeUrl);
+  const rememberBlocked = Boolean(current?.incognito) || p.sharedSignInHost || p.lockedRuleProtected;
 
   const pickSpace = (sp: LinkPickerView['spaces'][number] | undefined): void => {
     if (!sp) return;
-    send({ type: 'link-pick-space', spaceId: sp.id, remember: remember && !sp.incognito });
+    send({ type: 'link-pick-space', spaceId: sp.id, remember: remember && !sp.incognito && !p.sharedSignInHost && !p.lockedRuleProtected });
   };
 
   const onKeyDown = (e: KeyboardEvent): void => {
@@ -1826,7 +1828,7 @@ function LinkPicker({ p }: { p: LinkPickerView }) {
               <span class="lp-queue" data-k="link-picker-queue">{`1 of ${p.queueLength} links`}</span>
             ) : null}
           </div>
-          <div class="lp-url" data-k="link-picker-url" title={p.url}>
+          <div class="lp-url" data-k="link-picker-url" title={safeUrl}>
             <span class="lp-url-pre">{parts.prefix}</span>
             <strong class="lp-host" data-k="link-picker-host">{parts.host}</strong>
             <span class="lp-url-suf">{parts.suffix}</span>
@@ -1892,18 +1894,28 @@ function LinkPicker({ p }: { p: LinkPickerView }) {
           ) : null}
         </div>
 
-        <label class="lp-remember" data-k="link-picker-remember-label">
+        <label class={`lp-remember${rememberBlocked ? ' disabled' : ''}`} data-k="link-picker-remember-label">
           <input
             type="checkbox"
             data-k="link-picker-remember"
-            checked={remember && !current?.incognito}
-            disabled={Boolean(current?.incognito)}
+            checked={remember && !rememberBlocked}
+            disabled={rememberBlocked}
             onChange={(e) => setRemember((e.currentTarget as HTMLInputElement).checked)}
           />
-          <span>
-            Always open <code class="lp-host-inline">{p.host}</code> in this Space
-            {current?.incognito ? ' (not available for Incognito)' : ''}
-          </span>
+          {p.sharedSignInHost ? (
+            <span data-k="link-picker-shared-signin-note">
+              <code class="lp-host-inline">{p.host}</code> is a shared sign-in host and always asks which Space to open in.
+            </span>
+          ) : p.lockedRuleProtected ? (
+            <span data-k="link-picker-locked-rule-note">
+              Saved rule for <code class="lp-host-inline">{p.host}</code> is protected while Privacy Lock is active.
+            </span>
+          ) : (
+            <span>
+              Always open <code class="lp-host-inline">{p.host}</code> in this Space
+              {current?.incognito ? ' (not available for Incognito)' : ''}
+            </span>
+          )}
         </label>
 
         <div class="lp-foot">
@@ -2021,8 +2033,11 @@ function SettingsPanel({ s }: { s: SettingsView }) {
         <section class="set-sec" data-k="settings-link-rules">
           <h3>External Link Rules</h3>
           <p class="set-note">
-            Bulkhead never auto-matches external links by default. Every external link opens the Space Picker unless you explicitly save a host rule below (or check &ldquo;Always open&rdquo; in the picker).
+            Bulkhead never auto-matches external links by default. Every external link opens the Space Picker unless you explicitly save an exact-hostname rule below (or check &ldquo;Always open&rdquo; in the picker). Shared sign-in hosts such as <code class="lp-host-inline">login.microsoftonline.com</code> and <code class="lp-host-inline">accounts.google.com</code> are never auto-routed.
           </p>
+          {s.notice ? (
+            <p class="set-warn set-notice" data-k="settings-notice">{s.notice}</p>
+          ) : null}
           {s.privacyLocked && s.hiddenRuleCount > 0 ? (
             <p class="set-warn" data-k="settings-hidden-rules">
               {`${s.hiddenRuleCount} saved ${s.hiddenRuleCount === 1 ? 'rule is' : 'rules are'} hidden while Privacy Lock is active.`}

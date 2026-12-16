@@ -70,7 +70,7 @@ export async function linkRouterChecks({ site, App, check, waitFor, attempt }) {
   const qaShotsDir = process.env.QA_SHOTS_DIR ? path.resolve(process.env.QA_SHOTS_DIR) : null;
 
   const app = await new App(env).start([
-    '--host-resolver-rules=MAP portal.test 127.0.0.1, MAP tenant.test 127.0.0.1, MAP ghost-target.test 127.0.0.1, MAP locked-target.test 127.0.0.1',
+    '--host-resolver-rules=MAP portal.test 127.0.0.1, MAP tenant.test 127.0.0.1, MAP ghost-target.test 127.0.0.1, MAP locked-target.test 127.0.0.1, MAP login.microsoftonline.com 127.0.0.1',
   ]);
   const appLog = () => {
     const file = path.join(env.userData, 'logs', 'bulkhead.log');
@@ -246,6 +246,65 @@ export async function linkRouterChecks({ site, App, check, waitFor, attempt }) {
       check('D36: deleting a rule in Settings removes it and restores picker-first routing', Boolean(hasRuleRow) && afterDel?.action === 'pick', { hasRuleRow, afterDel });
     });
 
+    // 6b. URL password masking in Space Picker & tooltip (LOW #1) + Shared SSO/sign-in host safeguard (LOW #4).
+    await attempt('link-router: URL password masking and shared sign-in host safeguard', async () => {
+      const secretUrl = `http://alice:TopSecretPass99@portal.test:${port}/p1`;
+      await app.ctl('externalUrl', { url: secretUrl });
+      await app.seen(`document.querySelector('[data-k="link-picker-host"]')?.textContent === 'portal.test'`, 'credential URL picker');
+      const maskedDom = await app.shell(`(() => {
+        const el = document.querySelector('[data-k="link-picker-url"]');
+        return { text: el?.textContent ?? '', title: el?.getAttribute('title') ?? '' };
+      })()`);
+      const stMask = await app.state();
+      const pickerUrl = stMask.shell.linkPicker?.url ?? '';
+      await app.click('link-picker-space-sp-alpha');
+      await waitFor(async () => (await app.state()).shell.linkPicker === null, 5000, 'picker closed after credential URL');
+      const loaded = await app.activeAt('/p1');
+      check(
+        'D36: Space Picker masks URL passwords in DOM, title tooltip, and shell state while still routing safely',
+        maskedDom.text.includes('alice:••••@') &&
+          !maskedDom.text.includes('TopSecretPass99') &&
+          maskedDom.title.includes('alice:••••@') &&
+          !maskedDom.title.includes('TopSecretPass99') &&
+          !pickerUrl.includes('TopSecretPass99') &&
+          loaded.spaceId === 'sp-alpha',
+        { maskedDom, pickerUrl, loaded },
+      );
+
+      // Shared SSO host: login.microsoftonline.com disables Always-open and refuses rule persistence even on forced IPC.
+      const ssoRes = await app.ctl('externalUrl', { url: hostUrl('login.microsoftonline.com', '/p2') });
+      await app.seen(`Boolean(document.querySelector('[data-k="link-picker-shared-signin-note"]'))`, 'shared sign-in note');
+      const ssoDom = await app.shell(`(() => {
+        const cb = document.querySelector('[data-k="link-picker-remember"]');
+        const note = document.querySelector('[data-k="link-picker-shared-signin-note"]')?.textContent ?? '';
+        return { disabled: Boolean(cb?.disabled), checked: Boolean(cb?.checked), note };
+      })()`);
+      await app.command({ type: 'link-pick-space', spaceId: 'sp-alpha', remember: true });
+      await waitFor(async () => (await app.state()).shell.linkPicker === null, 5000, 'SSO link opened');
+      const afterSso = await app.state();
+      const ssoNotice = afterSso.shell.notice ?? '';
+      await app.command({ type: 'settings-open' });
+      await app.seen(`Boolean(document.querySelector('[data-k="settings-panel"]'))`, 'Settings open for SSO check');
+      await app.command({ type: 'link-rule-set', host: 'accounts.google.com', spaceId: 'sp-alpha' });
+      await app.seen(`Boolean(document.querySelector('[data-k="settings-notice"]'))`, 'Settings shared SSO notice');
+      const settingsSsoNotice = await app.shell(`document.querySelector('[data-k="settings-notice"]')?.textContent ?? ''`);
+      await app.command({ type: 'settings-close' });
+      await waitFor(async () => (await app.state()).shell.settings === null, 5000, 'Settings closed');
+      const cfgAfterSso = parse(fs.readFileSync(env.configFile, 'utf8'));
+      const savedSso = (cfgAfterSso.link_rules ?? []).some((r) => r.host === 'login.microsoftonline.com' || r.host === 'accounts.google.com');
+      check(
+        'D36: shared sign-in hosts disable Always-open in picker and refuse rule saving in picker and Settings',
+        ssoRes?.action === 'pick' &&
+          ssoDom.disabled === true &&
+          ssoDom.checked === false &&
+          ssoDom.note.includes('shared sign-in host') &&
+          ssoNotice.includes('shared sign-in host') &&
+          settingsSsoNotice.includes('shared sign-in host') &&
+          !savedSso,
+        { ssoRes, ssoDom, ssoNotice, settingsSsoNotice, savedSso },
+      );
+    });
+
     // 7. Stale Ghosted Space rule + Privacy Lock suppression & concealment.
     await attempt('link-router: Ghosted rule fallback and Privacy Lock enforcement', async () => {
       // Stale rule to Ghosted Space (pre-seeded in config.yaml) must fall back to Space Picker.
@@ -266,11 +325,14 @@ export async function linkRouterChecks({ site, App, check, waitFor, attempt }) {
       await app.seen(`Boolean(document.querySelector('[data-k="link-picker-privacy-lock"]'))`, 'locked Space Picker open');
       const lockedDom = await app.shell(`(() => {
         const text = document.querySelector('[data-k="link-picker"]')?.innerText ?? '';
+        const cb = document.querySelector('[data-k="link-picker-remember"]');
         return {
           hasBanner: Boolean(document.querySelector('[data-k="link-picker-privacy-lock"]')),
           hasUnlock: Boolean(document.querySelector('[data-k="link-picker-unlock"]')),
           hasAlpha: Boolean(document.querySelector('[data-k="link-picker-space-sp-alpha"]')),
           hasBravo: Boolean(document.querySelector('[data-k="link-picker-space-sp-bravo"]')),
+          rememberDisabled: Boolean(cb?.disabled),
+          hasProtectedNote: Boolean(document.querySelector('[data-k="link-picker-locked-rule-note"]')),
           leaksBravo: /\\bBravo\\b/.test(text),
         };
       })()`);
@@ -278,24 +340,70 @@ export async function linkRouterChecks({ site, App, check, waitFor, attempt }) {
         await app.ctl('captureWindow', { file: path.join(qaShotsDir, '02-space-picker-privacy-lock.png') });
       }
       check(
-        'D36: Privacy Lock suppresses rules into locked Spaces and hides non-exempt Spaces from the picker',
+        'D36: Privacy Lock suppresses rules into locked Spaces, hides non-exempt Spaces, and disables overwriting the locked rule',
         lockedRes?.action === 'pick' &&
           (await app.state()).shell.linkPicker?.lockedRuleSuppressed === true &&
+          (await app.state()).shell.linkPicker?.lockedRuleProtected === true &&
           lockedDom.hasBanner &&
           lockedDom.hasUnlock &&
           lockedDom.hasAlpha &&
           !lockedDom.hasBravo &&
+          lockedDom.rememberDisabled &&
+          lockedDom.hasProtectedNote &&
           !lockedDom.leaksBravo,
         { lockedRes, lockedDom },
       );
 
-      // Clicking "Unlock Privacy Lock" inside the Space Picker unlocks and reveals Bravo immediately without dropping the picker!
+      // LOW #2: Forced remember=true in picker AND link-rule-set in Settings while locked must NOT overwrite locked Bravo rule.
+      await app.command({ type: 'link-pick-space', spaceId: 'sp-alpha', remember: true });
+      await waitFor(async () => (await app.state()).shell.linkPicker === null, 5000, 'picker closed after protected pick');
+      const pickerProtNotice = (await app.state()).shell.notice ?? '';
+      await app.command({ type: 'settings-open' });
+      await app.seen(`Boolean(document.querySelector('[data-k="settings-panel"]'))`, 'Settings open while locked');
+      await app.command({ type: 'link-rule-set', host: 'locked-target.test', spaceId: 'sp-alpha' });
+      await app.seen(`Boolean(document.querySelector('[data-k="settings-notice"]'))`, 'Settings Privacy Lock rule notice');
+      const settingsProtNotice = await app.shell(`document.querySelector('[data-k="settings-notice"]')?.textContent ?? ''`);
+      await app.command({ type: 'settings-close' });
+      await waitFor(async () => (await app.state()).shell.settings === null, 5000, 'Settings closed');
+      // Re-open locked-target.test picker and unlock Privacy Lock -> verify Bravo rule stayed intact (and unlock keeps picker open).
+      await app.ctl('externalUrl', { url: hostUrl('locked-target.test', '/p1') });
+      await app.seen(`Boolean(document.querySelector('[data-k="link-picker-unlock"]'))`, 'picker re-opened for unlock');
       await app.click('link-picker-unlock');
       await waitFor(async () => (await app.state()).shell.privacyLock === null, 5000, 'unlocked from picker');
       const afterUnlockHasBravo = await app.seen(`Boolean(document.querySelector('[data-k="link-picker-space-sp-bravo"]'))`, 'Bravo revealed after unlock');
       await app.click('link-picker-cancel');
       await waitFor(async () => (await app.state()).shell.linkPicker === null, 5000, 'picker closed');
+      // After unlock, locked-target.test must still auto-route to Bravo (proving the hidden rule was never overwritten)!
+      const postUnlockRoute = await app.ctl('externalUrl', { url: hostUrl('locked-target.test', '/p2') });
+      await waitFor(async () => (await app.state()).activeSpace === 'sp-bravo', 5000, 'Bravo rule intact after unlock');
+      check(
+        'D36: Privacy Lock refuses overwriting hidden locked rules in picker and Settings without leaking Space names',
+        pickerProtNotice.includes('Privacy Lock') &&
+          !pickerProtNotice.includes('Bravo') &&
+          settingsProtNotice.includes('Privacy Lock') &&
+          !settingsProtNotice.includes('Bravo') &&
+          postUnlockRoute?.action === 'open' &&
+          postUnlockRoute?.spaceId === 'sp-bravo',
+        { pickerProtNotice, settingsProtNotice, postUnlockRoute },
+      );
       check('D36: Unlock Privacy Lock button inside Space Picker keeps picker open and reveals unlocked Spaces', Boolean(afterUnlockHasBravo), afterUnlockHasBravo);
+    });
+
+    // 8. Bounded external link queue cap (MAX_EXTERNAL_LINK_QUEUE = 50).
+    await attempt('link-router: external link queue cap (50)', async () => {
+      let accepted = 0;
+      for (let i = 0; i < 50; i += 1) {
+        const r = await app.ctl('externalUrl', { url: hostUrl('portal.test', `/p1?q=${i}`) });
+        if (r?.action === 'pick') accepted += 1;
+      }
+      const overflow = await app.ctl('externalUrl', { url: hostUrl('portal.test', '/p1?q=overflow') });
+      await app.seen(`document.querySelector('[data-k="link-picker-queue"]')?.textContent === '1 of 50 links'`, 'capped queue badge');
+      const badge = await app.shell(`document.querySelector('[data-k="link-picker-queue"]')?.textContent ?? ''`);
+      check(
+        'D36: external link queue caps at 50 pending items and rejects overflow cleanly',
+        accepted === 50 && overflow?.action === 'reject' && badge === '1 of 50 links',
+        { accepted, overflow, badge },
+      );
     });
 
     await app.quit();

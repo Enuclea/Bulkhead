@@ -15,7 +15,7 @@ import { DEFAULT_SEARCH_URL, isAllowedUrl } from '../core/address.ts';
 import { THEME_PREFS, type ThemePref } from '../core/theme.ts';
 import { hasImageIconPrefix, isImageIconRef } from '../core/icon.ts';
 import { COUNT_FROMS, type CountFrom } from '../core/counts.ts';
-import { normalizeLinkHost } from '../core/link-router.ts';
+import { isSharedSignInHost, normalizeLinkHost } from '../core/link-router.ts';
 
 export type Issue = { level: 'error' | 'warning'; path: string; message: string };
 
@@ -415,9 +415,17 @@ export function validateConfig(raw: unknown): { config: Config | null; issues: I
           warn(p, 'expected { host, space }; ignored');
           return;
         }
+        if (typeof r.host === 'string' && r.host.includes('*')) {
+          warn(`${p}.host`, `wildcard host ${JSON.stringify(r.host)} is not supported (link_rules uses exact hostnames only); ignored`);
+          return;
+        }
         const host = normalizeLinkHost(r.host);
         if (!host) {
           warn(`${p}.host`, 'expected a valid hostname such as "example.com"; ignored');
+          return;
+        }
+        if (isSharedSignInHost(host)) {
+          warn(`${p}.host`, `"${host}" is a shared sign-in host and cannot be auto-routed; ignored`);
           return;
         }
         if (typeof r.space !== 'string' || !r.space.trim()) {

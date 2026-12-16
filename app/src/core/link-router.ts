@@ -11,6 +11,19 @@ import type { LinkRule } from './types.ts';
 
 export const MAX_EXTERNAL_URL_LENGTH = 8192;
 export const MAX_LINK_HOST_LENGTH = 253;
+export const MAX_EXTERNAL_LINK_QUEUE = 50;
+
+// Shared multi-tenant sign-in / SSO hosts that must NEVER be auto-routed by saved link rules:
+// saving a rule for one of these would silently route every client tenant's sign-in link to a single Space.
+export const SHARED_SIGNIN_HOSTS: ReadonlySet<string> = new Set([
+  'login.microsoftonline.com',
+  'login.live.com',
+  'login.windows.net',
+  'sts.windows.net',
+  'accounts.google.com',
+  'appleid.apple.com',
+  'idmsa.apple.com',
+]);
 
 // Synthetic runtime-only Space ID for one-click "Open in Incognito" (never written to config.yaml
 // and never colliding with user Space IDs, which forbid "@").
@@ -45,26 +58,57 @@ export type LinkResolution =
       lockedRuleSuppressed: boolean;
       bypassedRule: boolean;
       staleRuleSpaceId: string | null;
+      sharedSignInHost: boolean;
     };
 
 const CTRL_RE = /[\u0000-\u001f\u007f]/;
 
-// Normalizes a hostname (lowercase, strips trailing dots, strips IPv6 brackets when comparing).
+// Normalizes an exact hostname (lowercase, strips trailing dots). Rejects wildcards (*).
 export function normalizeLinkHost(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > MAX_LINK_HOST_LENGTH || CTRL_RE.test(trimmed) || /\s/.test(trimmed)) return null;
-  if (trimmed.includes('://') || trimmed.includes('/') || trimmed.includes('?') || trimmed.includes('#') || trimmed.includes('@')) {
+  if (
+    trimmed.includes('*') ||
+    trimmed.includes('://') ||
+    trimmed.includes('/') ||
+    trimmed.includes('?') ||
+    trimmed.includes('#') ||
+    trimmed.includes('@')
+  ) {
     return null;
   }
   try {
     const parsed = new URL(`https://${trimmed}`);
     if (parsed.username || parsed.password || parsed.port || parsed.pathname !== '/' || parsed.search || parsed.hash) return null;
     const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
-    return host || null;
+    if (!host || host.includes('*')) return null;
+    return host;
   } catch {
     return null;
   }
+}
+
+export function isSharedSignInHost(rawHost: unknown): boolean {
+  const host = normalizeLinkHost(rawHost);
+  return host !== null && SHARED_SIGNIN_HOSTS.has(host);
+}
+
+// Returns true when an existing rule for `rawHost` targets a Space currently hidden under Privacy Lock.
+export function isRuleTargetHiddenByPrivacyLock(
+  rules: readonly LinkRule[] | undefined,
+  rawHost: string,
+  spaces: readonly PickerSpaceInput[],
+  privacyLocked: boolean,
+): boolean {
+  if (!privacyLocked) return false;
+  const host = normalizeLinkHost(rawHost);
+  if (!host) return false;
+  const existing = (rules ?? []).find((r) => normalizeLinkHost(r.host) === host);
+  if (!existing) return false;
+  const target = spaces.find((s) => s.id === existing.space);
+  if (!target) return false;
+  return !isAllowedInPrivacyLock(target);
 }
 
 // Strictly validates an incoming OS / external URL: only http: and https: with a non-empty host.
@@ -124,6 +168,19 @@ export function resolveExternalLink(input: {
   const normalized = normalizeExternalUrl(input.url);
   if (!normalized) return { action: 'reject', reason: 'invalid_url' };
 
+  const sharedSignInHost = isSharedSignInHost(normalized.host);
+  if (sharedSignInHost) {
+    return {
+      action: 'pick',
+      url: normalized.url,
+      host: normalized.host,
+      lockedRuleSuppressed: false,
+      bypassedRule: false,
+      staleRuleSpaceId: null,
+      sharedSignInHost: true,
+    };
+  }
+
   const matched = input.rules.find((r) => normalizeLinkHost(r.host) === normalized.host) ?? null;
 
   if (input.bypassRules) {
@@ -134,6 +191,7 @@ export function resolveExternalLink(input: {
       lockedRuleSuppressed: false,
       bypassedRule: matched !== null,
       staleRuleSpaceId: null,
+      sharedSignInHost: false,
     };
   }
 
@@ -145,6 +203,7 @@ export function resolveExternalLink(input: {
       lockedRuleSuppressed: false,
       bypassedRule: false,
       staleRuleSpaceId: null,
+      sharedSignInHost: false,
     };
   }
 
@@ -158,6 +217,7 @@ export function resolveExternalLink(input: {
       lockedRuleSuppressed: false,
       bypassedRule: false,
       staleRuleSpaceId: matched.space,
+      sharedSignInHost: false,
     };
   }
 
@@ -170,6 +230,7 @@ export function resolveExternalLink(input: {
       lockedRuleSuppressed: true,
       bypassedRule: false,
       staleRuleSpaceId: null,
+      sharedSignInHost: false,
     };
   }
 
@@ -182,9 +243,10 @@ export function resolveExternalLink(input: {
 }
 
 // Saves or replaces an explicit host -> space rule (canonical lowercase host).
+// Never saves rules for shared multi-tenant sign-in hosts or wildcard patterns.
 export function upsertLinkRule(rules: readonly LinkRule[] | undefined, rawHost: string, spaceId: string): LinkRule[] {
   const host = normalizeLinkHost(rawHost);
-  if (!host || !spaceId) return [...(rules ?? [])];
+  if (!host || !spaceId || isSharedSignInHost(host)) return [...(rules ?? [])];
   const next: LinkRule[] = [];
   let replaced = false;
   for (const r of rules ?? []) {
@@ -212,10 +274,12 @@ export function removeLinkRule(rules: readonly LinkRule[] | undefined, rawHost: 
 }
 
 // Splits a validated URL into prefix, highlighted hostname, and suffix for phishing-safe display.
+// Masks embedded URL passwords (user:••••@) so credentials are never shown in clear on screen.
 export function splitUrlForDisplay(rawUrl: string): { prefix: string; host: string; suffix: string } {
   try {
     const u = new URL(rawUrl);
-    const prefix = `${u.protocol}//${u.username ? `${u.username}${u.password ? `:${u.password}` : ''}@` : ''}`;
+    const userinfo = u.username || u.password ? `${u.username}${u.password ? ':••••' : ''}@` : '';
+    const prefix = `${u.protocol}//${userinfo}`;
     const host = u.hostname;
     const port = u.port ? `:${u.port}` : '';
     const pathPart = u.pathname === '/' && !u.search && !u.hash ? '' : `${u.pathname}${u.search}${u.hash}`;
@@ -223,4 +287,10 @@ export function splitUrlForDisplay(rawUrl: string): { prefix: string; host: stri
   } catch {
     return { prefix: '', host: rawUrl, suffix: '' };
   }
+}
+
+// Returns the full URL string with any embedded password masked for tooltips and shell state.
+export function redactUrlForDisplay(rawUrl: string): string {
+  const parts = splitUrlForDisplay(rawUrl);
+  return `${parts.prefix}${parts.host}${parts.suffix}`;
 }

@@ -4,9 +4,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   EPHEMERAL_INCOGNITO_SPACE_ID,
+  MAX_EXTERNAL_LINK_QUEUE,
+  SHARED_SIGNIN_HOSTS,
   extractExternalUrlFromArgv,
+  isRuleTargetHiddenByPrivacyLock,
+  isSharedSignInHost,
   normalizeExternalUrl,
   normalizeLinkHost,
+  redactUrlForDisplay,
   removeLinkRule,
   resolveExternalLink,
   splitUrlForDisplay,
@@ -54,11 +59,11 @@ test('normalizeExternalUrl accepts only http(s) URLs with normalized lowercase h
   }
 });
 
-test('normalizeLinkHost validates clean hostnames and rejects URLs/paths/control chars', () => {
+test('normalizeLinkHost validates exact hostnames and rejects wildcards, URLs, paths, and control chars', () => {
   assert.equal(normalizeLinkHost('  Dash.Cloudflare.COM. '), 'dash.cloudflare.com');
   assert.equal(normalizeLinkHost('localhost'), 'localhost');
   assert.equal(normalizeLinkHost('127.0.0.1'), '127.0.0.1');
-  for (const bad of ['', 'https://example.com', 'example.com/path', 'example.com:8443', 'user@example.com', 'bad host', 'a\nb.com']) {
+  for (const bad of ['', '*.contoso.com', '*', 'sub.*.example.com', 'https://example.com', 'example.com/path', 'example.com:8443', 'user@example.com', 'bad host', 'a\nb.com']) {
     assert.equal(normalizeLinkHost(bad), null, `expected null for ${JSON.stringify(bad)}`);
   }
 });
@@ -83,6 +88,7 @@ test('resolveExternalLink is strictly picker-first with zero default auto-matchi
     lockedRuleSuppressed: false,
     bypassedRule: false,
     staleRuleSpaceId: null,
+    sharedSignInHost: false,
   });
 });
 
@@ -173,7 +179,44 @@ test('upsertLinkRule and removeLinkRule manage canonical host rules cleanly', ()
   assert.deepEqual(rules, [{ host: 'other.example.com', space: 'sp-alpha' }]);
 });
 
-test('splitUrlForDisplay separates prefix, hostname, and suffix for phishing-safe rendering', () => {
+test('shared sign-in/SSO hosts are never auto-routed and cannot be saved via upsertLinkRule', () => {
+  for (const host of [
+    'login.microsoftonline.com',
+    'login.live.com',
+    'login.windows.net',
+    'sts.windows.net',
+    'accounts.google.com',
+    'appleid.apple.com',
+    'idmsa.apple.com',
+  ]) {
+    assert.equal(SHARED_SIGNIN_HOSTS.has(host), true);
+    assert.equal(isSharedSignInHost(host.toUpperCase() + '.'), true);
+    const res = resolveExternalLink({
+      url: `https://${host}/oauth2/authorize`,
+      rules: [{ host, space: 'sp-alpha' }],
+      spaces: SPACES,
+      privacyLocked: false,
+    });
+    assert.equal(res.action, 'pick', `expected shared sign-in host ${host} to force picker`);
+    assert.equal(res.sharedSignInHost, true);
+    assert.deepEqual(upsertLinkRule([], host, 'sp-alpha'), []);
+  }
+  assert.equal(isSharedSignInHost('portal.example.com'), false);
+});
+
+test('isRuleTargetHiddenByPrivacyLock protects rules targeting locked Spaces while unlocked/exempt stay editable', () => {
+  const rules = [
+    { host: 'bravo.example.com', space: 'sp-bravo' },
+    { host: 'alpha.example.com', space: 'sp-alpha' },
+  ];
+  assert.equal(isRuleTargetHiddenByPrivacyLock(rules, 'bravo.example.com', SPACES, true), true);
+  assert.equal(isRuleTargetHiddenByPrivacyLock(rules, 'BRAVO.EXAMPLE.COM.', SPACES, true), true);
+  assert.equal(isRuleTargetHiddenByPrivacyLock(rules, 'bravo.example.com', SPACES, false), false);
+  assert.equal(isRuleTargetHiddenByPrivacyLock(rules, 'alpha.example.com', SPACES, true), false);
+  assert.equal(isRuleTargetHiddenByPrivacyLock(rules, 'unruled.example.com', SPACES, true), false);
+});
+
+test('splitUrlForDisplay and redactUrlForDisplay mask URL passwords while preserving phishing visibility', () => {
   assert.deepEqual(splitUrlForDisplay('https://login.evil-example.com:8443/auth?next=1'), {
     prefix: 'https://',
     host: 'login.evil-example.com',
@@ -184,9 +227,29 @@ test('splitUrlForDisplay separates prefix, hostname, and suffix for phishing-saf
     host: 'example.com',
     suffix: '',
   });
+  const withPass = splitUrlForDisplay('https://alice:SuperSecret99@portal.example.com:8443/doc?a=1');
+  assert.deepEqual(withPass, {
+    prefix: 'https://alice:••••@',
+    host: 'portal.example.com',
+    suffix: ':8443/doc?a=1',
+  });
+  const redacted = redactUrlForDisplay('https://alice:SuperSecret99@portal.example.com:8443/doc?a=1');
+  assert.equal(redacted, 'https://alice:••••@portal.example.com:8443/doc?a=1');
+  assert.equal(redacted.includes('SuperSecret99'), false);
+
+  const passOnly = redactUrlForDisplay('https://:OnlySecret@portal.example.com/x');
+  assert.equal(passOnly, 'https://:••••@portal.example.com/x');
+  assert.equal(passOnly.includes('OnlySecret'), false);
+
+  const spoof = splitUrlForDisplay('https://accounts.google.com@evil.test/login');
+  assert.deepEqual(spoof, {
+    prefix: 'https://accounts.google.com@',
+    host: 'evil.test',
+    suffix: '/login',
+  });
 });
 
-test('config schema validates link_rules and gracefully tolerates unknown/stale Spaces', () => {
+test('config schema validates link_rules, warns on wildcards and shared sign-in hosts, and tolerates stale Spaces', () => {
   const cfg = defaultConfig();
   const checked = validateConfig({
     ...cfg,
@@ -194,15 +257,19 @@ test('config schema validates link_rules and gracefully tolerates unknown/stale 
       { host: 'Portal.Work.Example', space: 'sp-work' },
       { host: 'portal.work.example', space: 'sp-personal' }, // duplicate -> warn + keep first
       { host: 'stale.example.com', space: 'sp-nonexistent' }, // stale -> warn + keep so UI shows stale
+      { host: '*.contoso.com', space: 'sp-work' }, // wildcard -> warn + drop
+      { host: 'login.microsoftonline.com', space: 'sp-work' }, // shared sign-in -> warn + drop
       { host: 'https://bad-host/x', space: 'sp-work' }, // invalid host -> warn + drop
     ],
   });
-  assert.ok(checked.config, 'config with stale/duplicate link_rules should still validate without error');
+  assert.ok(checked.config, 'config with stale/duplicate/wildcard/shared link_rules should still validate without error');
   assert.deepEqual(checked.config.link_rules, [
     { host: 'portal.work.example', space: 'sp-work' },
     { host: 'stale.example.com', space: 'sp-nonexistent' },
   ]);
-  assert.ok(checked.issues.some((i) => i.level === 'warning' && i.path.startsWith('link_rules')));
+  assert.ok(checked.issues.some((i) => i.level === 'warning' && i.message.includes('wildcard') && i.message.includes('exact hostnames')));
+  assert.ok(checked.issues.some((i) => i.level === 'warning' && i.message.includes('shared sign-in host')));
+  assert.equal(MAX_EXTERNAL_LINK_QUEUE, 50);
 
   const badType = validateConfig({ ...cfg, link_rules: 'not-a-list' });
   assert.equal(badType.config, null);

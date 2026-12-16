@@ -344,8 +344,9 @@ In v0.1.0, one-click screenshot capture, Space-folder saving, arrow/box/blur mar
 
 - Links clicked inside a space stay in that space.
 - Links from outside the browser (Teams, Outlook, Slack, a PSA ticket) are **picker-first by default**: Bulkhead never auto-matches external links heuristically because multi-tenant portals (`admin.microsoft.com`, `entra.microsoft.com`, `dash.cloudflare.com`, `docs.google.com`) belong to many spaces.
-- Every incoming external `http(s)` link opens the compact, keyboard-first **Space Picker** (showing the full URL with the hostname highlighted, instant type-to-filter, `1`–`9` hotkeys, **Open in Incognito** for an ephemeral session wiped on close, and an unchecked-by-default **"Always open `<host>` in this Space"** opt-in).
-- Only explicitly saved host rules (`link_rules` in `bulkhead.config.yaml`, manageable in **Settings**) auto-route future links for that hostname, and Privacy Lock always suppresses rules targeting locked spaces and hides non-exempt spaces from the picker.
+- Every incoming external `http(s)` link opens the compact, keyboard-first **Space Picker** (showing the destination URL with credentials masked and the hostname highlighted, instant type-to-filter, `1`–`9` hotkeys, **Open in Incognito** for an ephemeral session wiped on close, and an unchecked-by-default **"Always open `<host>` in this Space"** opt-in).
+- Only explicitly saved exact-hostname rules (`link_rules` in `bulkhead.config.yaml`, manageable in **Settings**) auto-route future links for that hostname, and Privacy Lock always suppresses rules targeting locked spaces, hides non-exempt spaces from the picker, and refuses to overwrite hidden locked rules while locked.
+- **Shared sign-in hosts are never routed on their own:** multi-tenant SSO/sign-in hosts (such as `login.microsoftonline.com`, `login.live.com`, `login.windows.net`, `sts.windows.net`, `accounts.google.com`, `appleid.apple.com`, and `idmsa.apple.com`) stay in the space where a sign-in started and cannot be saved as auto-routing `link_rules`; external links to them always open the Space Picker.
 
 ## Configuration: save, transfer, mirror
 

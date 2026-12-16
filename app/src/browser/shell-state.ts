@@ -487,6 +487,8 @@ export type LinkPickerView = {
   host: string;
   queueLength: number;
   lockedRuleSuppressed: boolean;
+  lockedRuleProtected: boolean;
+  sharedSignInHost: boolean;
   bypassedRule: boolean;
   privacyLocked: boolean;
   spaces: LinkPickerSpaceView[];
@@ -504,6 +506,7 @@ export type SettingsView = {
   open: true;
   privacyLocked: boolean;
   hiddenRuleCount: number;
+  notice: string | null;
   rules: LinkRuleView[];
   spaces: { id: string; name: string; color: string }[];
 };

@@ -14,7 +14,7 @@ import { mergeConfig } from '../core/layout.ts';
 import { PAGE_RADIUS } from '../core/frame.ts';
 import { THEMES, resolveTheme, type ThemeName, type ThemePref } from '../core/theme.ts';
 import { drivingSwitches } from '../core/switches.ts';
-import { extractExternalUrlFromArgv, normalizeExternalUrl } from '../core/link-router.ts';
+import { MAX_EXTERNAL_LINK_QUEUE, extractExternalUrlFromArgv, normalizeExternalUrl } from '../core/link-router.ts';
 import { NAMED_HOSTS, chromeUserAgent, namesItselfTo, ownUserAgent } from '../core/user-agent.ts';
 import { ElectronEngine } from '../engine-electron/engine.ts';
 import { distributionName, whenDistributionReady } from '../engine-electron/distribution.ts';
@@ -156,6 +156,10 @@ function handleExternalUrl(rawUrl: string, bypassRules = false): { queued?: bool
     return { action: 'reject' };
   }
   if (!appStarted || !browser) {
+    if (pendingExternalUrls.length >= MAX_EXTERNAL_LINK_QUEUE) {
+      log('link-router', `dropped external URL: startup queue full (${MAX_EXTERNAL_LINK_QUEUE})`);
+      return { action: 'reject' };
+    }
     pendingExternalUrls.push({ url: normalized.url, bypassRules });
     return { queued: true };
   }

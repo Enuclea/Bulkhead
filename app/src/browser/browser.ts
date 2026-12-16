@@ -34,7 +34,18 @@ import { autocompleteCandidates, recordVisit, sanitizeSavedHistory, type Autocom
 import { certificateDay, hexFingerprint, isPrivateCertServer, maySetAside, serverOf, whatIsWrong } from '../core/certificates.ts';
 import { fileSize, freeName } from '../core/files.ts';
 import { ghostedSpaceItemCount, isGhostedSpaceDef, pruneExpiredGhostedSpaces, removeGhostedSpacesFromConfig } from '../core/import-migrate.ts';
-import { EPHEMERAL_INCOGNITO_SPACE_ID, normalizeLinkHost, removeLinkRule, resolveExternalLink, upsertLinkRule, visiblePickerSpaces } from '../core/link-router.ts';
+import {
+  EPHEMERAL_INCOGNITO_SPACE_ID,
+  MAX_EXTERNAL_LINK_QUEUE,
+  isRuleTargetHiddenByPrivacyLock,
+  isSharedSignInHost,
+  normalizeLinkHost,
+  redactUrlForDisplay,
+  removeLinkRule,
+  resolveExternalLink,
+  upsertLinkRule,
+  visiblePickerSpaces,
+} from '../core/link-router.ts';
 import { extensionsFor, resolveDefaults, MAX_ICON, type Resolved } from '../config/schema.ts';
 import type { AgentGroupView, AgentItemView, AgentSpaceView, AgentView, AppGroupView, AppSiteEntry, AppView, BuildInfo, CertificateView, Command, CompanionButton, CompanionView, CountView, ItemState, LentMark, LineView, LinkPickerView, LinkRuleView, LookView, OnePasswordLockStatus, PrivacyLockView, RailItem, RailSpace, SettingsView, ShellState, SitePromptView, SwitcherEntry, TabView, WarpView, WatchView } from './shell-state.ts';
 import { applyBadgeCount, applyNotified, applyTitleCount, buildCountViews, clearNotifiedOnShow, emptyCount, type CountCandidate, type ItemCount } from './counts.ts';
@@ -312,6 +323,8 @@ export class Browser {
   private cover: 'switcher' | 'region' | 'markup' | 'look' | 'import-migrate' | 'link-picker' | 'settings' | null = null;
   // FIFO queue of incoming external URLs waiting for a Space Picker decision (decision D36).
   private linkQueue: { id: string; url: string; host: string; lockedRuleSuppressed: boolean; bypassedRule: boolean }[] = [];
+  // Inline warning/feedback shown inside the Settings panel (e.g. blocked link rule update).
+  private settingsNotice: string | null = null;
   // Previous normal space to return to when the last ephemeral Incognito tab closes.
   private ephemeralReturnSpace: string | null = null;
   // What the appearance panel is editing, while it's open.
@@ -730,6 +743,7 @@ export class Browser {
 
     this.cover = null;
     this.linkQueue = [];
+    this.settingsNotice = null;
     this.lookTarget = null;
     this.importGhosted = false;
     this.warpAsk = null;
@@ -1969,11 +1983,8 @@ export class Browser {
 
   /* ---------- picker-first external link intake (decision D36) ---------- */
 
-  // Handles an incoming http(s) URL from macOS (open-url, second-instance, or cold launch).
-  // Never auto-matches by default; opens directly ONLY when an explicit host rule exists and
-  // points to an active, non-Ghosted, non-incognito Space allowed under Privacy Lock.
-  receiveExternalLink(rawUrl: string, opts: { bypassRules?: boolean } = {}): { action: 'reject' | 'open' | 'pick'; spaceId?: string } {
-    const spaces = this.config.spaces.map((s) => ({
+  private pickerSpaceInputs() {
+    return this.config.spaces.map((s) => ({
       id: s.id,
       name: s.name,
       color: s.color,
@@ -1984,6 +1995,17 @@ export class Browser {
       ghostedExpiresAt: s.ghosted_expires_at ?? null,
       allowedUnderPrivacyLock: this.isSpaceAllowed(s.id),
     }));
+  }
+
+  private isLinkRuleProtectedByPrivacyLock(host: string): boolean {
+    return isRuleTargetHiddenByPrivacyLock(this.config.link_rules, host, this.pickerSpaceInputs(), Boolean(this.privacyLock));
+  }
+
+  // Handles an incoming http(s) URL from macOS (open-url, second-instance, or cold launch).
+  // Never auto-matches by default; opens directly ONLY when an explicit host rule exists and
+  // points to an active, non-Ghosted, non-incognito Space allowed under Privacy Lock.
+  receiveExternalLink(rawUrl: string, opts: { bypassRules?: boolean } = {}): { action: 'reject' | 'open' | 'pick'; spaceId?: string } {
+    const spaces = this.pickerSpaceInputs();
     const res = resolveExternalLink({
       url: rawUrl,
       rules: this.config.link_rules ?? [],
@@ -2000,6 +2022,10 @@ export class Browser {
       this.openExternalInSpace(res.spaceId, res.url);
       return { action: 'open', spaceId: res.spaceId };
     }
+    if (this.linkQueue.length >= MAX_EXTERNAL_LINK_QUEUE) {
+      this.log('link-router', `dropped ${res.host}: external link queue full (${MAX_EXTERNAL_LINK_QUEUE})`);
+      return { action: 'reject' };
+    }
     this.linkQueue.push({
       id: `lnk-${this.newId()}`,
       url: res.url,
@@ -2009,7 +2035,7 @@ export class Browser {
     });
     this.log(
       'link-router',
-      `queued ${res.host} for Space Picker (queue=${this.linkQueue.length}${res.lockedRuleSuppressed ? ', locked rule suppressed' : ''}${res.bypassedRule ? ', rule bypassed' : ''})`,
+      `queued ${res.host} for Space Picker (queue=${this.linkQueue.length}${res.lockedRuleSuppressed ? ', locked rule suppressed' : ''}${res.bypassedRule ? ', rule bypassed' : ''}${res.sharedSignInHost ? ', shared sign-in host' : ''})`,
     );
     this.setCover('link-picker');
     return { action: 'pick' };
@@ -2081,10 +2107,12 @@ export class Browser {
     }));
     return {
       id: current.id,
-      url: current.url,
+      url: redactUrlForDisplay(current.url),
       host: current.host,
       queueLength: this.linkQueue.length,
       lockedRuleSuppressed: current.lockedRuleSuppressed,
+      lockedRuleProtected: this.isLinkRuleProtectedByPrivacyLock(current.host),
+      sharedSignInHost: isSharedSignInHost(current.host),
       bypassedRule: current.bypassedRule,
       privacyLocked: Boolean(this.privacyLock),
       spaces,
@@ -2119,6 +2147,7 @@ export class Browser {
       open: true,
       privacyLocked: locked,
       hiddenRuleCount,
+      notice: this.settingsNotice,
       rules,
       spaces,
     };
@@ -4739,8 +4768,16 @@ export class Browser {
         if (!target || isGhostedSpaceDef(target) || !this.isSpaceAllowed(target.id)) return;
         this.linkQueue.shift();
         if (cmd.remember && !target.incognito) {
-          this.edit((c) => ({ ...c, link_rules: upsertLinkRule(c.link_rules, entry.host, target.id) }));
-          this.log('link-router', `saved rule ${entry.host} → ${target.name}`);
+          if (isSharedSignInHost(entry.host)) {
+            this.log('link-router', `blocked saving rule for shared sign-in host ${entry.host}`);
+            this.notice = `Opened link once. ${entry.host} is a shared sign-in host and cannot be auto-routed.`;
+          } else if (this.isLinkRuleProtectedByPrivacyLock(entry.host)) {
+            this.log('link-router', `refused to overwrite Privacy-Locked rule for ${entry.host}`);
+            this.notice = `Opened link once. Unlock Privacy Lock to change the saved rule for ${entry.host}.`;
+          } else {
+            this.edit((c) => ({ ...c, link_rules: upsertLinkRule(c.link_rules, entry.host, target.id) }));
+            this.log('link-router', `saved rule ${entry.host} → ${target.name}`);
+          }
         }
         this.openExternalInSpace(target.id, entry.url);
         return;
@@ -4762,14 +4799,30 @@ export class Browser {
         return;
       }
       case 'settings-open':
+        this.settingsNotice = null;
         return this.setCover('settings');
       case 'settings-close':
+        this.settingsNotice = null;
         if (this.cover === 'settings') this.setCover(this.linkQueue.length > 0 ? 'link-picker' : null);
         return;
       case 'link-rule-set': {
         const host = normalizeLinkHost(cmd.host);
+        if (!host) return;
+        if (isSharedSignInHost(host)) {
+          this.settingsNotice = `${host} is a shared sign-in host and cannot be saved as an auto-routing rule.`;
+          this.log('link-router', `blocked link-rule-set for shared sign-in host ${host}`);
+          this.changed();
+          return;
+        }
+        if (this.isLinkRuleProtectedByPrivacyLock(host)) {
+          this.settingsNotice = `Cannot change the saved rule for ${host} while Privacy Lock is active. Unlock Privacy Lock first.`;
+          this.log('link-router', `blocked link-rule-set for Privacy-Locked rule ${host}`);
+          this.changed();
+          return;
+        }
         const target = spaceById(this.config, cmd.spaceId);
-        if (!host || !target || isGhostedSpaceDef(target) || target.incognito || !this.isSpaceAllowed(target.id)) return;
+        if (!target || isGhostedSpaceDef(target) || target.incognito || !this.isSpaceAllowed(target.id)) return;
+        this.settingsNotice = null;
         this.edit((c) => ({ ...c, link_rules: upsertLinkRule(c.link_rules, host, target.id) }));
         this.log('link-router', `updated rule ${host} → ${target.name}`);
         return;
@@ -4779,8 +4832,13 @@ export class Browser {
         if (!host) return;
         const existing = (this.config.link_rules ?? []).find((r) => normalizeLinkHost(r.host) === host);
         if (!existing) return;
-        const target = spaceById(this.config, existing.space);
-        if (this.privacyLock && target && !this.isSpaceAllowed(target.id)) return;
+        if (this.isLinkRuleProtectedByPrivacyLock(host)) {
+          this.settingsNotice = `Cannot remove the saved rule for ${host} while Privacy Lock is active. Unlock Privacy Lock first.`;
+          this.log('link-router', `blocked link-rule-delete for Privacy-Locked rule ${host}`);
+          this.changed();
+          return;
+        }
+        this.settingsNotice = null;
         this.edit((c) => ({ ...c, link_rules: removeLinkRule(c.link_rules, host) }));
         this.log('link-router', `deleted rule for ${host}`);
         return;
