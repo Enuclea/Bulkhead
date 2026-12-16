@@ -15,6 +15,7 @@ import { DEFAULT_SEARCH_URL, isAllowedUrl } from '../core/address.ts';
 import { THEME_PREFS, type ThemePref } from '../core/theme.ts';
 import { hasImageIconPrefix, isImageIconRef } from '../core/icon.ts';
 import { COUNT_FROMS, type CountFrom } from '../core/counts.ts';
+import { normalizeLinkHost } from '../core/link-router.ts';
 
 export type Issue = { level: 'error' | 'warning'; path: string; message: string };
 
@@ -400,6 +401,42 @@ export function validateConfig(raw: unknown): { config: Config | null; issues: I
     rail.push({ spaces: missing });
   }
   config.rail = rail;
+
+  /* link_rules: explicit opt-in host -> space routing rules (decision D36) */
+  if (config.link_rules !== undefined) {
+    if (!Array.isArray(config.link_rules)) {
+      err('link_rules', 'expected a list of { host, space }');
+    } else {
+      const seenHosts = new Set<string>();
+      const validRules: { host: string; space: string }[] = [];
+      config.link_rules.forEach((r, i) => {
+        const p = `link_rules[${i}]`;
+        if (!isObject(r)) {
+          warn(p, 'expected { host, space }; ignored');
+          return;
+        }
+        const host = normalizeLinkHost(r.host);
+        if (!host) {
+          warn(`${p}.host`, 'expected a valid hostname such as "example.com"; ignored');
+          return;
+        }
+        if (typeof r.space !== 'string' || !r.space.trim()) {
+          warn(`${p}.space`, 'expected a space id; ignored');
+          return;
+        }
+        if (seenHosts.has(host)) {
+          warn(`${p}.host`, `duplicate link rule for "${host}"; kept the first`);
+          return;
+        }
+        seenHosts.add(host);
+        if (!spaceIds.has(r.space)) {
+          warn(`${p}.space`, `no space with id ${JSON.stringify(r.space)}; rule kept as stale (falls back to Space Picker)`);
+        }
+        validRules.push({ host, space: r.space });
+      });
+      config.link_rules = validRules;
+    }
+  }
 
   if (config.sources !== undefined && !Array.isArray(config.sources)) err('sources', 'expected a list');
   if (config.overrides !== undefined && !isObject(config.overrides)) err('overrides', 'expected a mapping');

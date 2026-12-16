@@ -1,6 +1,6 @@
 # Bulkhead Browser Roadmap
 
-**Current status:** **`v0.1.0` Public Alpha** (signed & notarized macOS Apple Silicon release).
+**Current status:** **`v0.3.0` Public Alpha** (macOS Apple Silicon).
 
 - **Releases & Verification:** [GitHub Releases](https://github.com/Enuclea/Bulkhead/releases/latest)
 - **Release Notes:** [CHANGELOG.md](../CHANGELOG.md)
@@ -8,9 +8,9 @@
 
 ---
 
-## Shipped in `v0.1.0` Public Alpha (macOS Apple Silicon)
+## Shipped in `v0.1.0` – `v0.3.0` Public Alpha (macOS Apple Silicon)
 
-Phases 1–3 of the core browser, agent isolation model, and daily-driver polish are shipped in `v0.1.0`:
+Phases 1–3 of the core browser, agent isolation model, Privacy Lock, Import & Migrate, and daily-driver polish are shipped:
 
 - **Watertight Spaces:** Isolated per-Space Electron partitions for cookies, storage, cache, site permissions, downloads folders, optional per-Space proxy, and incognito wipe-on-close.
 - **Apps, Golden Templates & Lifecycle:** Promoted *Return* / *Follow* apps, parameterized `{{variable}}` templates across Spaces, per-Space/app/group sleep policies, and `site_rules` for lifecycle overrides.
@@ -19,18 +19,18 @@ Phases 1–3 of the core browser, agent isolation model, and daily-driver polish
 - **Non-Blocking Agent Warp & Site Fence:** Scoped MCP/CDP lending of a single tab, app, or app group to local or paired remote (pinned TLS) agents with `interactive`, `read-only`, and `scripted` modes, Site Fence (including ServiceWorker/SharedWorker and `blob:`/`data:` guards), Watch Mode, *Take Control*, *Return*, live top-right Agent Line, and a latched *Kill Switch* that shuts down MCP until re-enabled.
 - **Built-In Capture & Markup:** One-click screenshot capture (`visible`, `full`, or `region`) saved directly into the active Space's `Captures/` folder, native Arrow/Box/Blur redaction markup, and clipboard copy.
 - **Daily-Driver Polish:** Always-present MediaBar with *Silence* and *Solo*, global ticket/inbox count chips, *Slate* / *Graphite* / *Paper* themes, 56-icon picker with live search, and `Cmd+K` Quick Switcher.
+- **Privacy Lock & Import & Migrate (`v0.1.2` – `v0.2.0`):** Instant screen-share concealment of non-exempt Spaces with Touch ID / macOS LocalAuthentication unlock, plus a non-destructive Import & Migrate sandbox with a 30-day Ghosted holding Space.
+- **Default-Browser Space Picker, Native Floating Overlay & Rail Polish (`v0.3.0`):** macOS `http`/`https` default-browser registration with a strictly picker-first external link Space Picker (explicit opt-in `link_rules`, ephemeral Incognito, Privacy Lock safety), native zero-shift floating overlay (`#14`), pinned/searchable rail groups, scoped H6 site fence (`#13`), and Google/Gemini Chromium-derivative auth (`#20`).
 - **Hardened Packaging & Supply Chain:** Space-scoped private-IP/local-only TOFU HTTPS/WSS certificate pinning, CRX3 publisher verification, consent-gated YAML config import/export, and official macOS `arm64` DMG releases signed with Apple Developer ID (hardened runtime + secure timestamp), notarized/stapled, checksummed (`SHA256SUMS.txt`), and backed by GitHub Sigstore build provenance attestations.
 
 ---
 
-## Near-Term (v0.1.x to v1.0)
+## Near-Term (v0.3.x to v1.0)
 
 - **Windows build (`Azure Artifact Signing` setup in progress):** Bring full Space isolation, templates, Companion Panel, and daily-driver parity to Windows.
 - **Signed auto-updates:** Verified in-app updates for official signed release builds.
 - **`v1.0` Commercial Licensing:** Offline-signed annual license files (*Solo*, *Small Team*, *Site*) with no forced cloud account or online license phone-home. Personal, non-commercial use stays **free forever** under [BUSL-1.1](../LICENSE) (converting to Apache-2.0 after 4 years).
-- **Link routing & default-browser Space picker:** Domain/URL rules for external links (Teams, Outlook, PSA tickets) plus an interactive Space picker when Bulkhead is the OS default browser.
 - **Built-in video capture:** Tab and window recording with optional microphone narration, pause/resume, and automatic masking of other Space names and the Companion Panel.
-- **Presentation mode:** One-toggle privacy mode that hides the Space rail, Companion Panel, and other client names during client screen shares.
 
 ---
 

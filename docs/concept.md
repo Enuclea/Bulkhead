@@ -340,11 +340,12 @@ In v0.1.0, one-click screenshot capture, Space-folder saving, arrow/box/blur mar
 - **Per-space off switch** for any extension.
 - **1Password everywhere, one unlock (shipped in v0.1.0).** Bulkhead ships a first-class, tested 1Password integration: the carry-along extension runs in every Space, connects over native messaging to the 1Password 8 desktop app with live lock/unlock state in the toolbar, and has its autofill menus emptied on lend and blocked while a page is warped to an agent. Unlocking the 1Password app unlocks autofill in every Space after a one-time trust step in 1Password (*Settings → Browser* → add the signed Bulkhead app from `/Applications`). See [architecture](architecture.md#1password-plan).
 
-## Link routing (planned)
+## Link routing & Space Picker
 
 - Links clicked inside a space stay in that space.
-- Links from outside the browser (Teams, Outlook, a PSA ticket) go through rules. A domain or URL pattern maps to a space (`*.contoso.com`, `contoso.sharepoint.com` → Contoso). Anything unmatched asks you with a space picker, which can remember your choice.
-- Shared sign-in hosts such as `login.microsoftonline.com` are never routed on their own. They stay in the space where the sign-in started.
+- Links from outside the browser (Teams, Outlook, Slack, a PSA ticket) are **picker-first by default**: Bulkhead never auto-matches external links heuristically because multi-tenant portals (`admin.microsoft.com`, `entra.microsoft.com`, `dash.cloudflare.com`, `docs.google.com`) belong to many spaces.
+- Every incoming external `http(s)` link opens the compact, keyboard-first **Space Picker** (showing the full URL with the hostname highlighted, instant type-to-filter, `1`–`9` hotkeys, **Open in Incognito** for an ephemeral session wiped on close, and an unchecked-by-default **"Always open `<host>` in this Space"** opt-in).
+- Only explicitly saved host rules (`link_rules` in `bulkhead.config.yaml`, manageable in **Settings**) auto-route future links for that hostname, and Privacy Lock always suppresses rules targeting locked spaces and hides non-exempt spaces from the picker.
 
 ## Configuration: save, transfer, mirror
 

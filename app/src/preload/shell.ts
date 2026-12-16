@@ -19,6 +19,11 @@ contextBridge.exposeInMainWorld('bulkhead', {
   send: (command: unknown) => ipcRenderer.send('shell:command', command),
   // Asks the main process for a native menu: for a tab, a space, an app, a group or the rail.
   menu: (kind: string, id: string | null, at: { x: number; y: number }) => ipcRenderer.send('shell:menu', kind, id, at),
+  // Default browser status & registration (Settings panel, shell-only).
+  settings: {
+    defaultBrowserStatus: () => ipcRenderer.invoke('settings:default-browser-status'),
+    setDefaultBrowser: () => ipcRenderer.invoke('settings:set-default-browser'),
+  },
   // Import & Migrate IPC (read-only source scanning, file parsing, and backup-first apply).
   importMigrate: {
     load: () => ipcRenderer.invoke('import:load'),

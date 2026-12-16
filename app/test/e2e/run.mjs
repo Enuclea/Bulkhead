@@ -26,6 +26,7 @@ import { importMigrateChecks } from './import-migrate.mjs';
 import { railOverflowChecks } from './rail-overflow.mjs';
 import { pinnedSearchableGroupsChecks } from './pinned-searchable-groups.mjs';
 import { polishChecks } from './polish-checks.mjs';
+import { linkRouterChecks } from './link-router.mjs';
 import { captureWithDisplayRetry } from './capture-retry.mjs';
 import { png, startTestSite } from './site.mjs';
 import { contrast, tones } from '../../src/core/tone.ts';
@@ -4086,22 +4087,24 @@ async function bugfixTrioChecks(site) {
 // E2E_ONLY=companion runs Pass 3D; E2E_ONLY=props runs Pass 3E; E2E_ONLY=bugfix runs Pass 3G;
 // E2E_ONLY=import runs Import & Migrate; E2E_ONLY=rail runs Space Rail & Scrollable Flex Overflow;
 // E2E_ONLY=pinned runs Pinned Sections & Searchable Template Groups;
-// E2E_ONLY=polish runs H6 Site-Fence Scoping, Native Floating Overlay & Tab Close Right/All.
+// E2E_ONLY=polish runs H6 Site-Fence Scoping, Native Floating Overlay & Tab Close Right/All;
+// E2E_ONLY=links runs Default-Browser Registration & Picker-First Space Picker (D36).
 async function main() {
   const site = await startTestSite();
   const only = process.env.E2E_ONLY ?? '';
   const parts = [];
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await browserChecks(site));
-  if (only !== 'agents' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await statusBarChecks(site));
-  if (only !== 'agents' && only !== 'status' && only !== 'companion' && only !== 'props' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await mediaControlsChecks(site));
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'props' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await companionUiChecks(site));
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await appPropertiesChecks(site));
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'browser' && only !== 'import' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await bugfixTrioChecks(site));
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'browser' && only !== 'bugfix' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await importMigrateChecks({ site, App, check, waitFor, attempt }));
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'browser' && only !== 'bugfix' && only !== 'import' && only !== 'pinned' && only !== 'polish') parts.push(await railOverflowChecks({ App, check, waitFor, attempt }));
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'browser' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'polish') parts.push(await pinnedSearchableGroupsChecks({ site, App, check, waitFor, attempt }));
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'browser' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'pinned') parts.push(await polishChecks({ App, check, waitFor, attempt, sleep, screenLocked }));
-  if (only !== 'browser' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await agentChecks({ site, App, check, skip, waitFor, attempt, freePort, listening, sleep, screenLocked, ROOT, FIX, idFromPublicKey }));
+  if (!only || only === 'browser') parts.push(await browserChecks(site));
+  if (!only || only === 'browser' || only === 'status') parts.push(await statusBarChecks(site));
+  if (!only || only === 'browser' || only === 'media') parts.push(await mediaControlsChecks(site));
+  if (!only || only === 'browser' || only === 'companion') parts.push(await companionUiChecks(site));
+  if (!only || only === 'browser' || only === 'props') parts.push(await appPropertiesChecks(site));
+  if (!only || only === 'bugfix') parts.push(await bugfixTrioChecks(site));
+  if (!only || only === 'import') parts.push(await importMigrateChecks({ site, App, check, waitFor, attempt }));
+  if (!only || only === 'rail') parts.push(await railOverflowChecks({ App, check, waitFor, attempt }));
+  if (!only || only === 'pinned') parts.push(await pinnedSearchableGroupsChecks({ site, App, check, waitFor, attempt }));
+  if (!only || only === 'polish') parts.push(await polishChecks({ App, check, waitFor, attempt, sleep, screenLocked }));
+  if (!only || only === 'links') parts.push(await linkRouterChecks({ site, App, check, waitFor, attempt }));
+  if (!only || only === 'agents') parts.push(await agentChecks({ site, App, check, skip, waitFor, attempt, freePort, listening, sleep, screenLocked, ROOT, FIX, idFromPublicKey }));
   site.close();
   const failed = results.filter((r) => !r.pass);
   const skips = skipped.length ? `, ${skipped.length} skipped` : '';

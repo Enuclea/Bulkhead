@@ -112,6 +112,8 @@ export function installMenus(deps: MenuDeps) {
         submenu: [
           { role: 'about' },
           sep,
+          { label: 'Settings…', accelerator: 'Cmd+,', click: run({ type: 'settings-open' }) },
+          sep,
           { label: 'Open Config File', click: () => void shell.openPath(deps.configFile) },
           { label: 'Show Config in Finder', click: () => shell.showItemInFolder(deps.configFile) },
           { label: 'Show Log in Finder', click: () => shell.showItemInFolder(deps.logFile) },
@@ -886,6 +888,7 @@ export function installMenus(deps: MenuDeps) {
     return [
       { label: `Bulkhead ${state.build.version} (${state.build.commit})`, enabled: false },
       sep,
+      { label: 'Settings…', click: run({ type: 'settings-open' }) },
       { label: 'Import & Migrate…', enabled: !state.privacyLock, click: run({ type: 'import-migrate-open', ghosted: false }) },
       sep,
       { label: 'Open Config File', click: () => void shell.openPath(deps.configFile) },

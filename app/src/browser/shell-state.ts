@@ -470,6 +470,44 @@ export type ImportMigrateView = {
   revision: number;
 };
 
+export type LinkPickerSpaceView = {
+  id: string;
+  name: string;
+  color: string;
+  abbr: string;
+  icon: string | null;
+  iconBackground: string | null;
+  active: boolean;
+  incognito: boolean;
+};
+
+export type LinkPickerView = {
+  id: string;
+  url: string;
+  host: string;
+  queueLength: number;
+  lockedRuleSuppressed: boolean;
+  bypassedRule: boolean;
+  privacyLocked: boolean;
+  spaces: LinkPickerSpaceView[];
+};
+
+export type LinkRuleView = {
+  host: string;
+  spaceId: string;
+  spaceName: string | null;
+  spaceColor: string | null;
+  stale: boolean;
+};
+
+export type SettingsView = {
+  open: true;
+  privacyLocked: boolean;
+  hiddenRuleCount: number;
+  rules: LinkRuleView[];
+  spaces: { id: string; name: string; color: string }[];
+};
+
 export type ShellState = {
   build: BuildInfo;
   theme: ThemeName;
@@ -508,6 +546,10 @@ export type ShellState = {
   look: LookView | null;
   // The Import & Migrate sandbox stage, while it's open.
   importMigrate: ImportMigrateView | null;
+  // The Space Picker for incoming external links, while it's open.
+  linkPicker: LinkPickerView | null;
+  // The Settings panel (Default Browser & External Link Rules), while it's open.
+  settings: SettingsView | null;
   // Privacy Lock (screen-share & remote-support safe mode), while engaged.
   privacyLock: PrivacyLockView | null;
   // Rearranging is on: spaces, groups and apps can be dragged. Off, nothing in the layout moves.
@@ -670,6 +712,13 @@ export type Command =
   | { type: 'import-migrate-open'; ghosted?: boolean }
   | { type: 'import-migrate-close' }
   | { type: 'delete-ghosted-space' }
+  | { type: 'link-pick-space'; spaceId: string; remember?: boolean }
+  | { type: 'link-pick-incognito' }
+  | { type: 'link-pick-cancel' }
+  | { type: 'settings-open' }
+  | { type: 'settings-close' }
+  | { type: 'link-rule-set'; host: string; spaceId: string }
+  | { type: 'link-rule-delete'; host: string }
   | { type: 'capture'; mode: 'visible' | 'full' | 'region' }
   | { type: 'capture-region'; rect: Rect | null }
   | { type: 'show-captures' }
@@ -860,6 +909,13 @@ const SPEC: Record<Command['type'], Record<string, Field>> = {
   'import-migrate-open': { ghosted: 'boolean?' },
   'import-migrate-close': {},
   'delete-ghosted-space': {},
+  'link-pick-space': { spaceId: 'string', remember: 'boolean?' },
+  'link-pick-incognito': {},
+  'link-pick-cancel': {},
+  'settings-open': {},
+  'settings-close': {},
+  'link-rule-set': { host: 'string', spaceId: 'string' },
+  'link-rule-delete': { host: 'string' },
   capture: { mode: ['visible', 'full', 'region'] },
   'capture-region': { rect: 'rect?' },
   'show-captures': {},
