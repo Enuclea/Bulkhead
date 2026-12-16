@@ -464,6 +464,9 @@ export function mergeConfig(current: Config, incoming: Config): { config: Config
   const moreRules = (incoming.site_rules ?? []).filter((r) => !rules.has(r.match));
   if (moreRules.length) next.site_rules = [...(next.site_rules ?? []), ...clone(moreRules)];
   added.rules = moreRules.length;
+  const linkHosts = new Set((next.link_rules ?? []).map((r) => r.host.toLowerCase()));
+  const moreLinkRules = (incoming.link_rules ?? []).filter((r) => !linkHosts.has(r.host.toLowerCase()));
+  if (moreLinkRules.length) next.link_rules = [...(next.link_rules ?? []), ...clone(moreLinkRules)];
   return { config: next, added };
 }
 

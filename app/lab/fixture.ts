@@ -602,6 +602,8 @@ export function createFixture(railMode: 'list' | 'tiles' = 'list', theme: LabThe
     markup: null,
     look: null,
     importMigrate: null,
+    linkPicker: null,
+    settings: null,
     privacyLock: null,
     arranging: false,
     canMarkUp: false,

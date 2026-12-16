@@ -26,6 +26,7 @@ import { importMigrateChecks } from './import-migrate.mjs';
 import { railOverflowChecks } from './rail-overflow.mjs';
 import { pinnedSearchableGroupsChecks } from './pinned-searchable-groups.mjs';
 import { polishChecks } from './polish-checks.mjs';
+import { linkRouterChecks } from './link-router.mjs';
 import { captureWithDisplayRetry } from './capture-retry.mjs';
 import { png, startTestSite } from './site.mjs';
 import { contrast, tones } from '../../src/core/tone.ts';
@@ -594,51 +595,76 @@ async function browserChecks(site) {
     });
 
     /* --- a site that asks a browser to name itself --- */
-    // Google's rules for its sign-in host ask a browser to name itself there and not to use
-    // another browser's user agent. To such a host Bulkhead gives its own name, in the request and
-    // to the page's own script alike, with no client hints, and goes back to Chrome's for the next
-    // site. The test names a host of its own, since it can't be Google's.
+    // Google's sign-in host asks a browser to name itself (bare Chrome can trigger account-dependent
+    // rrk=46 rejections), while dropping Chromium's compatibility tokens and Client Hints downgraded
+    // ServiceLogin to legacy WebLiteSignIn and contradicted navigator.userAgentData (see D35). So to
+    // a named host Bulkhead sends its Chromium-derivative User-Agent (Chrome/... Safari/... Bulkhead/...)
+    // plus matching Chromium Client Hints, and returns to bare Chrome's for every other site.
+    // The test names a host of its own, since it can't be Google's.
     await attempt('a site that asks a browser to name itself', async () => {
       const sent = async (id) => JSON.parse(await app.page(id, 'JSON.stringify(window.__sent)'));
       const script = (id) => app.page(id, 'navigator.userAgent');
-      const hinted = (headers) => Object.keys(headers).some((n) => n.startsWith('sec-ch-ua'));
+      const list = (brands) => brands.map((b) => `"${b.brand}";v="${b.version}"`).join(', ');
+      const quoted = (v) => `"${v}"`;
       const failed = async () => (await app.state()).shell.active?.error ?? null;
       const named = site.url.replace('127.0.0.1', NAMED_HOST);
-      const OWN = /^Mozilla\/5\.0 \(Macintosh; Intel Mac OS X 10_15_7; Chromium [\d.]+\) Bulkhead\/[\w.+-]+( \([\w.+-]+\))?$/;
+      const OWN = /^Mozilla\/5\.0 \(Macintosh; Intel Mac OS X 10_15_7\) AppleWebKit\/537\.36 \(KHTML, like Gecko\) Chrome\/\d+\.0\.0\.0 Safari\/537\.36 Bulkhead\/[\w.+-]+( \([\w.+-]+\))?$/;
       const CHROME = /^Mozilla\/5\.0 \(Macintosh; Intel Mac OS X 10_15_7\) AppleWebKit\/537\.36 \(KHTML, like Gecko\) Chrome\/\d+\.0\.0\.0 Safari\/537\.36$/;
 
       await app.command({ type: 'new-tab', url: `${named}/hints` });
       const tab = await app.activeAt(`${NAMED_HOST}`);
+      const told = JSON.parse(await app.page(tab.id, `navigator.userAgentData.getHighEntropyValues(['fullVersionList', 'platformVersion', 'architecture', 'bitness', 'model']).then(JSON.stringify)`));
       const first = await sent(tab.id);
-      check("it is told Bulkhead's own name, in the request and in the page's own script", OWN.test(first.headers['user-agent']) && (await script(tab.id)) === first.headers['user-agent'], first.headers['user-agent']);
-      check('with no client hints, as Firefox sends none', !hinted(first.headers), first.order);
+      check("it is told Bulkhead's Chromium-derivative name, in the request and in the page's own script", OWN.test(first.headers['user-agent']) && (await script(tab.id)) === first.headers['user-agent'], first.headers['user-agent']);
+      check('with Chromium client hints matching navigator.userAgentData (never claiming Google Chrome)', first.headers['sec-ch-ua'] === list(told.brands) && first.headers['sec-ch-ua-mobile'] === '?0' && first.headers['sec-ch-ua-platform'] === quoted(told.platform) && !/Google Chrome/i.test(first.headers['sec-ch-ua']), { headers: first.headers, told });
       const fetched = JSON.parse(await app.page(tab.id, `fetch('/hints.json').then((r) => r.text())`));
-      check("the page's own requests say the same", fetched.headers['user-agent'] === first.headers['user-agent'] && !hinted(fetched.headers), fetched.headers);
+      check("the page's own requests carry the same name and high-entropy hints once asked", fetched.headers['user-agent'] === first.headers['user-agent'] && fetched.headers['sec-ch-ua'] === list(told.brands) && fetched.headers['sec-ch-ua-full-version-list'] === list(told.fullVersionList) && fetched.headers['sec-ch-ua-arch'] === quoted(told.architecture), fetched.headers);
 
       await app.command({ type: 'navigate', input: `${site.url}/hints?after` });
       const after = await app.activeAt('/hints?after');
       const second = await sent(after.id);
       check("the next site in the same tab is told Chrome's again, hints and all", CHROME.test(second.headers['user-agent']) && (await script(after.id)) === second.headers['user-agent'] && 'sec-ch-ua' in second.headers && site.hits('/hints?after') === 1, { headers: second.headers, hits: site.hits('/hints?after') });
 
-      // A sign-in is reached and left by redirects more often than by a link.
-      await app.command({ type: 'navigate', input: `${site.url}/go?to=${encodeURIComponent(`${named}/hints?in`)}` });
+      // A sign-in is reached and left by redirects (with cookies) more often than by a link.
+      await app.command({ type: 'navigate', input: `${site.url}/go?cookie=oauth_in%3D1&to=${encodeURIComponent(`${named}/hints?in`)}` });
       const arrived = await app.activeAt('/hints?in');
       const third = await sent(arrived.id);
-      check('a redirect to it arrives under the own name, loaded once', OWN.test(third.headers['user-agent']) && (await script(arrived.id)) === third.headers['user-agent'] && !hinted(third.headers) && site.hits('/hints?in') === 1 && !(await failed()), {
+      check('a redirect to it arrives under the own name with hints, loaded once', OWN.test(third.headers['user-agent']) && (await script(arrived.id)) === third.headers['user-agent'] && third.headers['sec-ch-ua'] === list(told.brands) && third.headers['sec-ch-ua-arch'] === quoted(told.architecture) && site.hits('/hints?in') === 1 && !(await failed()), {
         ua: third.headers['user-agent'],
+        secChUa: third.headers['sec-ch-ua'],
         hits: site.hits('/hints?in'),
         error: await failed(),
       });
-      await app.command({ type: 'navigate', input: `${named}/go?to=${encodeURIComponent(`${site.url}/hints?out`)}` });
+      await app.command({ type: 'navigate', input: `${named}/go?cookie=oauth_out%3D1&to=${encodeURIComponent(`${site.url}/hints?out`)}` });
       const left = await app.activeAt('/hints?out');
       const fourth = await sent(left.id);
-      check("a redirect away from it arrives under Chrome's, loaded once", CHROME.test(fourth.headers['user-agent']) && (await script(left.id)) === fourth.headers['user-agent'] && 'sec-ch-ua' in fourth.headers && site.hits('/hints?out') === 1 && !(await failed()), {
+      check("a redirect away from it arrives under Chrome's with hints and prior cookies intact, loaded once", CHROME.test(fourth.headers['user-agent']) && (await script(left.id)) === fourth.headers['user-agent'] && fourth.headers['sec-ch-ua'] === list(told.brands) && /oauth_in=1/.test(fourth.headers.cookie ?? '') && site.hits('/hints?out') === 1 && !(await failed()), {
         ua: fourth.headers['user-agent'],
+        cookie: fourth.headers.cookie,
         hits: site.hits('/hints?out'),
         error: await failed(),
       });
 
-      await app.command({ type: 'close-item', id: left.id });
+      // A 307 POST redirect leaving the named host preserves the POST body and cookies.
+      // By design (keepsBody in engine.ts), outgoing() sends Chrome's UA header while inline scripts
+      // during load see the tab's Chromium-derivative OWN UA before did-stop-loading restores Chrome's.
+      await app.command({ type: 'navigate', input: `${named}/post-form?action=${encodeURIComponent(`${named}/go307?to=${encodeURIComponent(`${site.url}/hints-post`)}`)}` });
+      const formTab = await app.activeAt('/post-form');
+      await app.page(formTab.id, `document.getElementById('f').submit()`);
+      const posted = await app.activeAt('/hints-post');
+      const fifth = await sent(posted.id);
+      const fifthParseUa = await app.page(posted.id, 'window.__uaAtParse');
+      const fifthScriptUa = await script(posted.id);
+      check('a 307 POST redirect away from the named host keeps method, body, cookies, Chrome header, own parse-time UA, and Chrome post-load UA', fifth.method === 'POST' && fifth.body === 'state=oauth-ok' && CHROME.test(fifth.headers['user-agent']) && fifth.headers['sec-ch-ua'] === list(told.brands) && /oauth_in=1/.test(fifth.headers.cookie ?? '') && OWN.test(fifthParseUa) && CHROME.test(fifthScriptUa) && !(await failed()), {
+        method: fifth.method,
+        body: fifth.body,
+        ua: fifth.headers['user-agent'],
+        parseUa: fifthParseUa,
+        scriptUa: fifthScriptUa,
+        cookie: fifth.headers.cookie,
+      });
+
+      await app.command({ type: 'close-item', id: posted.id });
       await app.command({ type: 'select-item', id: b1.id });
     });
 
@@ -4061,22 +4087,24 @@ async function bugfixTrioChecks(site) {
 // E2E_ONLY=companion runs Pass 3D; E2E_ONLY=props runs Pass 3E; E2E_ONLY=bugfix runs Pass 3G;
 // E2E_ONLY=import runs Import & Migrate; E2E_ONLY=rail runs Space Rail & Scrollable Flex Overflow;
 // E2E_ONLY=pinned runs Pinned Sections & Searchable Template Groups;
-// E2E_ONLY=polish runs H6 Site-Fence Scoping, Native Floating Overlay & Tab Close Right/All.
+// E2E_ONLY=polish runs H6 Site-Fence Scoping, Native Floating Overlay & Tab Close Right/All;
+// E2E_ONLY=links runs Default-Browser Registration & Picker-First Space Picker (D36).
 async function main() {
   const site = await startTestSite();
   const only = process.env.E2E_ONLY ?? '';
   const parts = [];
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await browserChecks(site));
-  if (only !== 'agents' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await statusBarChecks(site));
-  if (only !== 'agents' && only !== 'status' && only !== 'companion' && only !== 'props' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await mediaControlsChecks(site));
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'props' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await companionUiChecks(site));
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await appPropertiesChecks(site));
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'browser' && only !== 'import' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await bugfixTrioChecks(site));
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'browser' && only !== 'bugfix' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await importMigrateChecks({ site, App, check, waitFor, attempt }));
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'browser' && only !== 'bugfix' && only !== 'import' && only !== 'pinned' && only !== 'polish') parts.push(await railOverflowChecks({ App, check, waitFor, attempt }));
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'browser' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'polish') parts.push(await pinnedSearchableGroupsChecks({ site, App, check, waitFor, attempt }));
-  if (only !== 'agents' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'browser' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'pinned') parts.push(await polishChecks({ App, check, waitFor, attempt, sleep, screenLocked }));
-  if (only !== 'browser' && only !== 'status' && only !== 'media' && only !== 'companion' && only !== 'props' && only !== 'bugfix' && only !== 'import' && only !== 'rail' && only !== 'pinned' && only !== 'polish') parts.push(await agentChecks({ site, App, check, skip, waitFor, attempt, freePort, listening, sleep, screenLocked, ROOT, FIX, idFromPublicKey }));
+  if (!only || only === 'browser') parts.push(await browserChecks(site));
+  if (!only || only === 'browser' || only === 'status') parts.push(await statusBarChecks(site));
+  if (!only || only === 'browser' || only === 'media') parts.push(await mediaControlsChecks(site));
+  if (!only || only === 'browser' || only === 'companion') parts.push(await companionUiChecks(site));
+  if (!only || only === 'browser' || only === 'props') parts.push(await appPropertiesChecks(site));
+  if (!only || only === 'bugfix') parts.push(await bugfixTrioChecks(site));
+  if (!only || only === 'import') parts.push(await importMigrateChecks({ site, App, check, waitFor, attempt }));
+  if (!only || only === 'rail') parts.push(await railOverflowChecks({ App, check, waitFor, attempt }));
+  if (!only || only === 'pinned') parts.push(await pinnedSearchableGroupsChecks({ site, App, check, waitFor, attempt }));
+  if (!only || only === 'polish') parts.push(await polishChecks({ App, check, waitFor, attempt, sleep, screenLocked }));
+  if (!only || only === 'links') parts.push(await linkRouterChecks({ site, App, check, waitFor, attempt }));
+  if (!only || only === 'agents') parts.push(await agentChecks({ site, App, check, skip, waitFor, attempt, freePort, listening, sleep, screenLocked, ROOT, FIX, idFromPublicKey }));
   site.close();
   const failed = results.filter((r) => !r.pass);
   const skips = skipped.length ? `, ${skipped.length} skipped` : '';

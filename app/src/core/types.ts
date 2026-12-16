@@ -191,6 +191,9 @@ export type Defaults = {
 
 export type SiteRule = { match: string; lifecycle: PolicyName };
 
+// Explicit opt-in external link routing rule ("Always open <host> in this Space").
+export type LinkRule = { host: string; space: string };
+
 export type ExtensionDef = {
   id: string;
   name: string;
@@ -207,6 +210,7 @@ export type Config = {
   sources?: unknown[];
   defaults?: Defaults;
   site_rules?: SiteRule[];
+  link_rules?: LinkRule[];
   extensions?: ExtensionDef[];
   templates?: TemplateDef[];
   rail: RailEntry[];

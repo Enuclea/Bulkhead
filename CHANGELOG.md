@@ -2,6 +2,14 @@
 
 All notable changes to Bulkhead are documented here.
 
+## [0.4.0] - 2026-12-16 - Public Alpha
+
+### Added
+- **macOS Default-Browser Registration & Picker-First Space Picker (D36):** Declares `http`/`https` protocol handling (`CFBundleURLTypes`) so macOS recognizes Bulkhead as a default web browser, wires cold/warm `open-url` and `second-instance` intake with strict `http:`/`https:` validation and bounded external link queues, and adds a **Settings** panel (`Cmd+,` / gear menu) for Default Browser status/registration and saved `link_rules` management. Incoming external links are strictly **picker-first** (never auto-matched by default for multi-tenant safety): the keyboard-first Space Picker highlights the destination hostname while masking URL passwords in both the display and tooltip, supports type-to-filter + `↑`/`↓` + `Enter` + `1`–`9` hotkeys, FIFO queuing for multiple links, one-click **Open in Incognito** (ephemeral session wiped on close, zero extensions, never saves a rule), opt-in **"Always open `<host>` in this Space"** rules persisted in `bulkhead.config.yaml` (blocking shared multi-tenant SSO/sign-in hosts such as `login.microsoftonline.com` and `accounts.google.com`, and warning on unsupported wildcard `*` patterns in config), and strict Privacy Lock / Ghosted Space enforcement (refusing to overwrite hidden Privacy-Locked rules while locked).
+
+### Fixed
+- **Google Accounts / Gemini Sign-In Compatibility (#20, D35):** Updated `ownUserAgent()` on `accounts.google.com` to the Chromium-derivative shape (`... Chrome/<major>.0.0.0 Safari/537.36 Bulkhead/<version> (<build>)`) while preserving honest Chromium Client Hints (`Sec-CH-UA*` matching `navigator.userAgentData`, never claiming `"Google Chrome"`), eliminating legacy `WebLiteSignIn` downgrades and *"Your browser is not supported anymore"* errors on `gemini.google.com` while keeping Google passkey sign-in working without `rrk=46` rejections.
+
 ## [0.3.0] - 2026-12-11 - Public Alpha
 
 ### Added

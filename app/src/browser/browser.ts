@@ -34,8 +34,20 @@ import { autocompleteCandidates, recordVisit, sanitizeSavedHistory, type Autocom
 import { certificateDay, hexFingerprint, isPrivateCertServer, maySetAside, serverOf, whatIsWrong } from '../core/certificates.ts';
 import { fileSize, freeName } from '../core/files.ts';
 import { ghostedSpaceItemCount, isGhostedSpaceDef, pruneExpiredGhostedSpaces, removeGhostedSpacesFromConfig } from '../core/import-migrate.ts';
+import {
+  EPHEMERAL_INCOGNITO_SPACE_ID,
+  MAX_EXTERNAL_LINK_QUEUE,
+  isRuleTargetHiddenByPrivacyLock,
+  isSharedSignInHost,
+  normalizeLinkHost,
+  redactUrlForDisplay,
+  removeLinkRule,
+  resolveExternalLink,
+  upsertLinkRule,
+  visiblePickerSpaces,
+} from '../core/link-router.ts';
 import { extensionsFor, resolveDefaults, MAX_ICON, type Resolved } from '../config/schema.ts';
-import type { AgentGroupView, AgentItemView, AgentSpaceView, AgentView, AppGroupView, AppSiteEntry, AppView, BuildInfo, CertificateView, Command, CompanionButton, CompanionView, CountView, ItemState, LentMark, LineView, LookView, OnePasswordLockStatus, PrivacyLockView, RailItem, RailSpace, ShellState, SitePromptView, SwitcherEntry, TabView, WarpView, WatchView } from './shell-state.ts';
+import type { AgentGroupView, AgentItemView, AgentSpaceView, AgentView, AppGroupView, AppSiteEntry, AppView, BuildInfo, CertificateView, Command, CompanionButton, CompanionView, CountView, ItemState, LentMark, LineView, LinkPickerView, LinkRuleView, LookView, OnePasswordLockStatus, PrivacyLockView, RailItem, RailSpace, SettingsView, ShellState, SitePromptView, SwitcherEntry, TabView, WarpView, WatchView } from './shell-state.ts';
 import { applyBadgeCount, applyNotified, applyTitleCount, buildCountViews, clearNotifiedOnShow, emptyCount, type CountCandidate, type ItemCount } from './counts.ts';
 import { STEADY_MS, clampVolume, effectiveMuted, type MediaAction } from '../core/media.ts';
 import { buildMediaView, emptyMedia, type ItemMedia, type MediaCandidate } from './media.ts';
@@ -308,7 +320,13 @@ export class Browser {
   // Throwaway identities made this session for incognito companion groups, and which Space owns each.
   private readonly sides = new Set<string>();
   private readonly sideOwners = new Map<string, string>();
-  private cover: 'switcher' | 'region' | 'markup' | 'look' | 'import-migrate' | null = null;
+  private cover: 'switcher' | 'region' | 'markup' | 'look' | 'import-migrate' | 'link-picker' | 'settings' | null = null;
+  // FIFO queue of incoming external URLs waiting for a Space Picker decision (decision D36).
+  private linkQueue: { id: string; url: string; host: string; lockedRuleSuppressed: boolean; bypassedRule: boolean }[] = [];
+  // Inline warning/feedback shown inside the Settings panel (e.g. blocked link rule update).
+  private settingsNotice: string | null = null;
+  // Previous normal space to return to when the last ephemeral Incognito tab closes.
+  private ephemeralReturnSpace: string | null = null;
   // What the appearance panel is editing, while it's open.
   private lookTarget: { kind: 'space' | 'app' | 'companion-app'; id: string } | null = null;
   // Import & Migrate stage state (whether opened straight into the 30-day Ghosted hold view).
@@ -430,10 +448,20 @@ export class Browser {
     this.deps.log(source, message, extra);
   }
 
-  // A space as the config has it, or an agent's own space, which the config never lists.
+  // A space as the config has it, the ephemeral Incognito session when open, or an agent's own space.
   private spaceDef(id: string): SpaceDef | undefined {
     const space = spaceById(this.config, id);
     if (space) return space;
+    if (id === EPHEMERAL_INCOGNITO_SPACE_ID && this.spaces.has(EPHEMERAL_INCOGNITO_SPACE_ID)) {
+      return {
+        id: EPHEMERAL_INCOGNITO_SPACE_ID,
+        name: 'Incognito',
+        color: '#7b8794',
+        icon: 'mask',
+        incognito: true,
+        privacy_lock_exempt: true,
+      };
+    }
     const agent = this.agents.get(ownerOfSpace(id) ?? '');
     return agent && hasOwnSpace(agent.def) ? { id, name: `${agent.def.name} (its own tabs)`, color: agent.def.color ?? DEFAULT_AGENT_COLOR } : undefined;
   }
@@ -614,9 +642,9 @@ export class Browser {
   private async syncExtensions(rt: SpaceRuntime): Promise<void> {
     const partition = rt.partition;
     if (!partition || rt.asleep || rt.dozing) return;
-    // An agent's own space gets none of your extensions: a password manager loaded there would
-    // be your vault in the agent's hands.
-    const wanted = ownerOfSpace(rt.id) ? [] : extensionsFor(this.config, rt.id);
+    // An agent's own space or ephemeral Incognito session gets none of your extensions: a password
+    // manager loaded there would expose your vault outside your normal Spaces.
+    const wanted = ownerOfSpace(rt.id) || rt.id === EPHEMERAL_INCOGNITO_SPACE_ID ? [] : extensionsFor(this.config, rt.id);
     for (const [defId, handle] of [...rt.extensions]) {
       if (wanted.some((d) => d.id === defId)) continue;
       rt.extensions.delete(defId);
@@ -669,6 +697,7 @@ export class Browser {
   // contain `.cg.` can never inherit another Space's exemption.
   isSpaceAllowed(spaceId: string): boolean {
     if (!this.privacyLock) return true;
+    if (spaceId === EPHEMERAL_INCOGNITO_SPACE_ID) return true;
     const direct = spaceById(this.config, spaceId);
     if (direct) {
       return isSpaceVisibleUnderPrivacyLock({
@@ -713,6 +742,8 @@ export class Browser {
     const keptSpaceId = keepCurrent && previousSpaceId && spaceById(this.config, previousSpaceId) ? previousSpaceId : null;
 
     this.cover = null;
+    this.linkQueue = [];
+    this.settingsNotice = null;
     this.lookTarget = null;
     this.importGhosted = false;
     this.warpAsk = null;
@@ -838,8 +869,11 @@ export class Browser {
     if (lock.previousCompanionOpen && this.panel.open === null) this.panel.open = lock.previousCompanionOpen;
 
     this.log('privacy-lock', 'unlocked; restoring hidden spaces without reload');
+    // If the Space Picker was open while locked (e.g. user clicked "Unlock Privacy Lock" from it),
+    // keep it open so the newly unlocked Spaces appear immediately for selection.
+    if (this.cover === 'link-picker' && this.linkQueue.length > 0) this.focusShell += 1;
     await this.layout();
-    this.focusActive();
+    if (this.cover === null) this.focusActive();
     this.changed();
   }
 
@@ -985,8 +1019,10 @@ export class Browser {
       this.recordSpaceUsed(this.activeSpace);
     }
     this.activeSpace = id;
-    this.deps.state.data.activeSpace = id;
-    if (focus) this.recordSpaceUsed(id);
+    if (id !== EPHEMERAL_INCOGNITO_SPACE_ID) {
+      this.deps.state.data.activeSpace = id;
+      if (focus) this.recordSpaceUsed(id);
+    }
     void this.layout().then(() => focus && this.focusActive());
     this.changed();
   }
@@ -1020,6 +1056,19 @@ export class Browser {
     rt.active = null;
     if (space?.incognito) this.certs.delete(id);
     if (space?.incognito && this.engine.hasPartition(id)) await this.engine.wipePartition(id).catch((e) => this.log('space', `wipe failed: ${(e as Error).message}`));
+    if (id === EPHEMERAL_INCOGNITO_SPACE_ID) {
+      this.spaces.delete(EPHEMERAL_INCOGNITO_SPACE_ID);
+      if (this.activeSpace === EPHEMERAL_INCOGNITO_SPACE_ID) {
+        const back =
+          (this.ephemeralReturnSpace && this.isSpaceAllowed(this.ephemeralReturnSpace) && spaceById(this.config, this.ephemeralReturnSpace) ? this.ephemeralReturnSpace : null) ??
+          railOrder(this.config).find((sid) => this.isSpaceAllowed(sid) && !isGhostedSpaceDef(spaceById(this.config, sid))) ??
+          null;
+        this.ephemeralReturnSpace = null;
+        this.activeSpace = back;
+        if (back) this.ensureOpen(back);
+      }
+      await this.layout();
+    }
     this.log('space', `closed ${space?.name ?? id}`);
     this.changed();
   }
@@ -1565,12 +1614,17 @@ export class Browser {
         if (i >= 0) rt.tabs.splice(i, 1);
         rt.active = next;
       }
-      if (options.remember !== false && item.url) {
+      if (options.remember !== false && item.url && item.spaceId !== EPHEMERAL_INCOGNITO_SPACE_ID) {
         this.closed.unshift({ spaceId: item.spaceId, url: item.url, title: item.title, snapshot, closedAt: this.now(), why });
         if (this.closed.length > MAX_CLOSED) this.closed.pop();
       }
     }
     this.log('tab', `closed ${this.label(item)}: ${why}`);
+    // Ephemeral Incognito wipes immediately once its last tab closes.
+    if (item.spaceId === EPHEMERAL_INCOGNITO_SPACE_ID && rt && rt.tabs.length === 0) {
+      await this.closeSpace(EPHEMERAL_INCOGNITO_SPACE_ID);
+      return true;
+    }
     await this.layout();
     this.changed();
     return true;
@@ -1914,7 +1968,7 @@ export class Browser {
 
   /* ---------- quick switcher and screenshots ---------- */
 
-  private setCover(cover: 'switcher' | 'region' | 'markup' | 'look' | 'import-migrate' | null): void {
+  private setCover(cover: 'switcher' | 'region' | 'markup' | 'look' | 'import-migrate' | 'link-picker' | 'settings' | null): void {
     this.cover = cover;
     if (cover) this.focusShell += 1;
     if (cover !== 'region') this.regionShot = null;
@@ -1925,6 +1979,178 @@ export class Browser {
     if (item) this.place(item);
     if (!cover) this.focusActive();
     this.changed();
+  }
+
+  /* ---------- picker-first external link intake (decision D36) ---------- */
+
+  private pickerSpaceInputs() {
+    return this.config.spaces.map((s) => ({
+      id: s.id,
+      name: s.name,
+      color: s.color,
+      icon: s.icon ?? null,
+      iconBackground: s.icon_background ?? null,
+      incognito: Boolean(s.incognito),
+      privacyLockExempt: Boolean(s.privacy_lock_exempt),
+      ghostedExpiresAt: s.ghosted_expires_at ?? null,
+      allowedUnderPrivacyLock: this.isSpaceAllowed(s.id),
+    }));
+  }
+
+  private isLinkRuleProtectedByPrivacyLock(host: string): boolean {
+    return isRuleTargetHiddenByPrivacyLock(this.config.link_rules, host, this.pickerSpaceInputs(), Boolean(this.privacyLock));
+  }
+
+  // Handles an incoming http(s) URL from macOS (open-url, second-instance, or cold launch).
+  // Never auto-matches by default; opens directly ONLY when an explicit host rule exists and
+  // points to an active, non-Ghosted, non-incognito Space allowed under Privacy Lock.
+  receiveExternalLink(rawUrl: string, opts: { bypassRules?: boolean } = {}): { action: 'reject' | 'open' | 'pick'; spaceId?: string } {
+    const spaces = this.pickerSpaceInputs();
+    const res = resolveExternalLink({
+      url: rawUrl,
+      rules: this.config.link_rules ?? [],
+      spaces,
+      privacyLocked: Boolean(this.privacyLock),
+      bypassRules: Boolean(opts.bypassRules),
+    });
+    if (res.action === 'reject') {
+      this.log('link-router', 'ignored invalid or non-http(s) external URL');
+      return { action: 'reject' };
+    }
+    if (res.action === 'open') {
+      this.log('link-router', `auto-routed ${res.host} → ${this.spaceName(res.spaceId)} via saved rule`);
+      this.openExternalInSpace(res.spaceId, res.url);
+      return { action: 'open', spaceId: res.spaceId };
+    }
+    if (this.linkQueue.length >= MAX_EXTERNAL_LINK_QUEUE) {
+      this.log('link-router', `dropped ${res.host}: external link queue full (${MAX_EXTERNAL_LINK_QUEUE})`);
+      return { action: 'reject' };
+    }
+    this.linkQueue.push({
+      id: `lnk-${this.newId()}`,
+      url: res.url,
+      host: res.host,
+      lockedRuleSuppressed: res.lockedRuleSuppressed,
+      bypassedRule: res.bypassedRule,
+    });
+    this.log(
+      'link-router',
+      `queued ${res.host} for Space Picker (queue=${this.linkQueue.length}${res.lockedRuleSuppressed ? ', locked rule suppressed' : ''}${res.bypassedRule ? ', rule bypassed' : ''}${res.sharedSignInHost ? ', shared sign-in host' : ''})`,
+    );
+    this.setCover('link-picker');
+    return { action: 'pick' };
+  }
+
+  private openExternalInSpace(spaceId: string, url: string): void {
+    this.selectSpace(spaceId);
+    this.createTab(spaceId, { url, activate: true });
+    if (this.linkQueue.length > 0) this.setCover('link-picker');
+  }
+
+  private openExternalInIncognito(url: string): void {
+    if (this.activeSpace && this.activeSpace !== EPHEMERAL_INCOGNITO_SPACE_ID) {
+      this.ephemeralReturnSpace = this.activeSpace;
+    }
+    if (!this.spaces.has(EPHEMERAL_INCOGNITO_SPACE_ID)) {
+      this.spaces.set(EPHEMERAL_INCOGNITO_SPACE_ID, {
+        id: EPHEMERAL_INCOGNITO_SPACE_ID,
+        opened: false,
+        partition: null,
+        tabs: [],
+        apps: new Map(),
+        active: null,
+        extensions: new Map(),
+        extensionWork: Promise.resolve(),
+        muted: false,
+        lastUsedAt: this.now(),
+        asleep: false,
+        dozing: false,
+        icons: new Map(),
+        savedCounts: new Map(),
+        history: [],
+        historyVersion: 0,
+      });
+    }
+    this.selectSpace(EPHEMERAL_INCOGNITO_SPACE_ID);
+    this.createTab(EPHEMERAL_INCOGNITO_SPACE_ID, { url, activate: true });
+    if (this.linkQueue.length > 0) this.setCover('link-picker');
+  }
+
+  private linkPickerView(): LinkPickerView | null {
+    if (this.cover !== 'link-picker' || this.linkQueue.length === 0) return null;
+    const current = this.linkQueue[0]!;
+    const ordered = railOrder(this.config)
+      .map((id) => spaceById(this.config, id))
+      .filter((s): s is SpaceDef => Boolean(s))
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        color: s.color,
+        abbr: abbreviation(s.name),
+        icon: this.resolveIconValue(s.icon),
+        iconBackground: s.icon_background ?? null,
+        active: s.id === this.activeSpace,
+        incognito: Boolean(s.incognito),
+        privacyLockExempt: Boolean(s.privacy_lock_exempt),
+        ghostedExpiresAt: s.ghosted_expires_at ?? null,
+        allowedUnderPrivacyLock: this.isSpaceAllowed(s.id),
+      }));
+    const spaces = visiblePickerSpaces(ordered, Boolean(this.privacyLock)).map((s) => ({
+      id: s.id,
+      name: s.name,
+      color: s.color,
+      abbr: s.abbr,
+      icon: s.icon,
+      iconBackground: s.iconBackground,
+      active: s.active,
+      incognito: s.incognito,
+    }));
+    return {
+      id: current.id,
+      url: redactUrlForDisplay(current.url),
+      host: current.host,
+      queueLength: this.linkQueue.length,
+      lockedRuleSuppressed: current.lockedRuleSuppressed,
+      lockedRuleProtected: this.isLinkRuleProtectedByPrivacyLock(current.host),
+      sharedSignInHost: isSharedSignInHost(current.host),
+      bypassedRule: current.bypassedRule,
+      privacyLocked: Boolean(this.privacyLock),
+      spaces,
+    };
+  }
+
+  private settingsView(): SettingsView | null {
+    if (this.cover !== 'settings') return null;
+    const locked = Boolean(this.privacyLock);
+    const rules: LinkRuleView[] = [];
+    let hiddenRuleCount = 0;
+    for (const r of this.config.link_rules ?? []) {
+      const target = spaceById(this.config, r.space);
+      const stale = !target || isGhostedSpaceDef(target) || Boolean(target.incognito);
+      if (locked && target && !this.isSpaceAllowed(target.id)) {
+        hiddenRuleCount += 1;
+        continue;
+      }
+      rules.push({
+        host: r.host,
+        spaceId: r.space,
+        spaceName: target && !stale ? target.name : null,
+        spaceColor: target && !stale ? target.color : null,
+        stale,
+      });
+    }
+    const spaces = railOrder(this.config)
+      .map((id) => spaceById(this.config, id))
+      .filter((s): s is SpaceDef => s !== undefined && !isGhostedSpaceDef(s) && !s.incognito && this.isSpaceAllowed(s.id))
+      .map((s) => ({ id: s.id, name: s.name, color: s.color }));
+    return {
+      open: true,
+      privacyLocked: locked,
+      hiddenRuleCount,
+      notice: this.settingsNotice,
+      rules,
+      spaces,
+    };
   }
 
   openImportMigrate(ghosted = false): void {
@@ -4532,6 +4758,91 @@ export class Browser {
         if (this.privacyLock) return;
         this.deleteGhostedSpace();
         return;
+      case 'link-pick-space': {
+        const entry = this.linkQueue[0];
+        if (!entry) {
+          if (this.cover === 'link-picker') this.setCover(null);
+          return;
+        }
+        const target = spaceById(this.config, cmd.spaceId);
+        if (!target || isGhostedSpaceDef(target) || !this.isSpaceAllowed(target.id)) return;
+        this.linkQueue.shift();
+        if (cmd.remember && !target.incognito) {
+          if (isSharedSignInHost(entry.host)) {
+            this.log('link-router', `blocked saving rule for shared sign-in host ${entry.host}`);
+            this.notice = `Opened link once. ${entry.host} is a shared sign-in host and cannot be auto-routed.`;
+          } else if (this.isLinkRuleProtectedByPrivacyLock(entry.host)) {
+            this.log('link-router', `refused to overwrite Privacy-Locked rule for ${entry.host}`);
+            this.notice = `Opened link once. Unlock Privacy Lock to change the saved rule for ${entry.host}.`;
+          } else {
+            this.edit((c) => ({ ...c, link_rules: upsertLinkRule(c.link_rules, entry.host, target.id) }));
+            this.log('link-router', `saved rule ${entry.host} → ${target.name}`);
+          }
+        }
+        this.openExternalInSpace(target.id, entry.url);
+        return;
+      }
+      case 'link-pick-incognito': {
+        const entry = this.linkQueue.shift();
+        if (!entry) {
+          if (this.cover === 'link-picker') this.setCover(null);
+          return;
+        }
+        this.log('link-router', `opened ${entry.host} in ephemeral Incognito (no rule saved)`);
+        this.openExternalInIncognito(entry.url);
+        return;
+      }
+      case 'link-pick-cancel': {
+        this.linkQueue.shift();
+        if (this.linkQueue.length > 0) this.setCover('link-picker');
+        else if (this.cover === 'link-picker') this.setCover(null);
+        return;
+      }
+      case 'settings-open':
+        this.settingsNotice = null;
+        return this.setCover('settings');
+      case 'settings-close':
+        this.settingsNotice = null;
+        if (this.cover === 'settings') this.setCover(this.linkQueue.length > 0 ? 'link-picker' : null);
+        return;
+      case 'link-rule-set': {
+        const host = normalizeLinkHost(cmd.host);
+        if (!host) return;
+        if (isSharedSignInHost(host)) {
+          this.settingsNotice = `${host} is a shared sign-in host and cannot be saved as an auto-routing rule.`;
+          this.log('link-router', `blocked link-rule-set for shared sign-in host ${host}`);
+          this.changed();
+          return;
+        }
+        if (this.isLinkRuleProtectedByPrivacyLock(host)) {
+          this.settingsNotice = `Cannot change the saved rule for ${host} while Privacy Lock is active. Unlock Privacy Lock first.`;
+          this.log('link-router', `blocked link-rule-set for Privacy-Locked rule ${host}`);
+          this.changed();
+          return;
+        }
+        const target = spaceById(this.config, cmd.spaceId);
+        if (!target || isGhostedSpaceDef(target) || target.incognito || !this.isSpaceAllowed(target.id)) return;
+        this.settingsNotice = null;
+        this.edit((c) => ({ ...c, link_rules: upsertLinkRule(c.link_rules, host, target.id) }));
+        this.log('link-router', `updated rule ${host} → ${target.name}`);
+        return;
+      }
+      case 'link-rule-delete': {
+        const host = normalizeLinkHost(cmd.host);
+        if (!host) return;
+        const existing = (this.config.link_rules ?? []).find((r) => normalizeLinkHost(r.host) === host);
+        if (!existing) return;
+        if (this.isLinkRuleProtectedByPrivacyLock(host)) {
+          this.settingsNotice = `Cannot remove the saved rule for ${host} while Privacy Lock is active. Unlock Privacy Lock first.`;
+          this.log('link-router', `blocked link-rule-delete for Privacy-Locked rule ${host}`);
+          this.changed();
+          return;
+        }
+        this.settingsNotice = null;
+        this.edit((c) => ({ ...c, link_rules: removeLinkRule(c.link_rules, host) }));
+        this.log('link-router', `deleted rule for ${host}`);
+        return;
+      }
       case 'capture':
         return this.capture(cmd.mode);
       case 'capture-region': {
@@ -5944,8 +6255,8 @@ export class Browser {
       saved[rt.id] = { active: rt.active, tabs: rt.tabs.map((id) => this.items.get(id)).filter((i): i is Item => Boolean(i)).map(toSaved), apps, ...(rt.muted ? { muted: true } : {}), ...(Object.keys(icons).length ? { icons } : {}), ...(Object.keys(counts).length ? { counts } : {}), ...(!ownerOfSpace(rt.id) && rt.history.length ? { history: rt.history } : {}) };
     }
     data.spaces = saved;
-    data.closed = this.closed.filter((c) => !spaceById(this.config, c.spaceId)?.incognito);
-    if (this.activeSpace) data.activeSpace = this.activeSpace;
+    data.closed = this.closed.filter((c) => c.spaceId !== EPHEMERAL_INCOGNITO_SPACE_ID && !spaceById(this.config, c.spaceId)?.incognito);
+    if (this.activeSpace && this.activeSpace !== EPHEMERAL_INCOGNITO_SPACE_ID) data.activeSpace = this.activeSpace;
     data.media = { volume: this.mediaVolume, muted: this.mediaMuted };
   }
 
@@ -5962,6 +6273,7 @@ export class Browser {
     // Incognito remembers nothing, and that includes what you allowed a site to do.
     const permissions = this.deps.state.data.permissions;
     for (const space of this.config.spaces) if (space.incognito) delete permissions[space.id];
+    delete permissions[EPHEMERAL_INCOGNITO_SPACE_ID];
     for (const side of this.sides) delete permissions[side];
     // Mark it changed, or the store has nothing to write: the last thing you did before quitting
     // (the tab you switched to) must not depend on some other save being pending.
@@ -5970,6 +6282,7 @@ export class Browser {
     for (const space of this.config.spaces) {
       if (space.incognito && this.engine.hasPartition(space.id)) await this.engine.wipePartition(space.id).catch(() => {});
     }
+    if (this.engine.hasPartition(EPHEMERAL_INCOGNITO_SPACE_ID)) await this.engine.wipePartition(EPHEMERAL_INCOGNITO_SPACE_ID).catch(() => {});
     for (const side of this.sides) if (this.engine.hasPartition(side)) await this.engine.wipePartition(side).catch(() => {});
   }
 
@@ -6801,7 +7114,35 @@ export class Browser {
           return arr[idx - 1]?.kind !== 'separator';
         })
       : rawRail;
-    const space = this.activeSpace && this.isSpaceAllowed(this.activeSpace) ? spaceById(config, this.activeSpace) : null;
+    const ephemeralRt = this.spaces.get(EPHEMERAL_INCOGNITO_SPACE_ID);
+    if (ephemeralRt && ephemeralRt.tabs.length > 0) {
+      rail.push({
+        kind: 'spaces',
+        spaces: [
+          {
+            id: EPHEMERAL_INCOGNITO_SPACE_ID,
+            name: 'Incognito',
+            color: '#7b8794',
+            abbr: 'IN',
+            icon: 'mask',
+            iconBackground: null,
+            active: this.activeSpace === EPHEMERAL_INCOGNITO_SPACE_ID && !this.watch,
+            open: true,
+            asleep: false,
+            audible: this.isSpaceAudible(EPHEMERAL_INCOGNITO_SPACE_ID),
+            muted: ephemeralRt.muted,
+            incognito: true,
+            hideCompanion: false,
+            privacyLockExempt: true,
+            tabs: ephemeralRt.tabs.length,
+          },
+        ],
+      });
+    }
+    const space =
+      this.activeSpace && this.isSpaceAllowed(this.activeSpace)
+        ? (spaceById(config, this.activeSpace) ?? (this.activeSpace === EPHEMERAL_INCOGNITO_SPACE_ID ? this.spaceDef(EPHEMERAL_INCOGNITO_SPACE_ID) : null))
+        : null;
     const rt = space ? this.spaces.get(space.id) : null;
     const activeItem = this.wanted();
     const tabs: TabView[] = [];
@@ -6958,6 +7299,8 @@ export class Browser {
       markup: this.cover === 'markup' && this.markupShot ? `${PNG_PREFIX}${Buffer.from(this.markupShot.png).toString('base64')}` : null,
       look: this.cover === 'look' ? this.lookView() : null,
       importMigrate: this.cover === 'import-migrate' ? { open: true, ghosted: this.importGhosted, revision: this.importRevision } : null,
+      linkPicker: this.linkPickerView(),
+      settings: this.settingsView(),
       privacyLock: this.privacyLockView(),
       arranging: this.arranging,
       canMarkUp: Boolean(this.lastCapture && space && path.dirname(this.lastCapture) === path.resolve(this.capturesDir(space)) && this.notice !== null && this.notice === this.noticeCapture),

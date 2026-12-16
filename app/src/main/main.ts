@@ -14,6 +14,7 @@ import { mergeConfig } from '../core/layout.ts';
 import { PAGE_RADIUS } from '../core/frame.ts';
 import { THEMES, resolveTheme, type ThemeName, type ThemePref } from '../core/theme.ts';
 import { drivingSwitches } from '../core/switches.ts';
+import { MAX_EXTERNAL_LINK_QUEUE, extractExternalUrlFromArgv, normalizeExternalUrl } from '../core/link-router.ts';
 import { NAMED_HOSTS, chromeUserAgent, namesItselfTo, ownUserAgent } from '../core/user-agent.ts';
 import { ElectronEngine } from '../engine-electron/engine.ts';
 import { distributionName, whenDistributionReady } from '../engine-electron/distribution.ts';
@@ -127,19 +128,74 @@ if (__E2E__ && arg('test-networks')) {
     .map((part) => ({ network: part.slice(0, part.indexOf(':')) as RemoteNetwork, address: part.slice(part.indexOf(':') + 1), name: 'test' }));
 }
 let testImportHome: string | null = __E2E__ && arg('import-home') ? path.resolve(arg('import-home')!) : null;
+// In E2E test builds, simulate default-browser status without mutating Dan's real macOS Launch Services.
+let testDefaultBrowser: { http: boolean; https: boolean } | null = __E2E__ ? { http: false, https: false } : null;
+// Cold-launch queue for macOS open-url events or CLI URLs received before Browser & shell are ready.
+let appStarted = false;
+const pendingExternalUrls: { url: string; bypassRules: boolean }[] = [];
 
 const liveWindow = (): BrowserWindow | null => (win && !win.isDestroyed() ? win : null);
 
-// One running copy per data folder. A second launch brings the first to the front.
-if (!app.requestSingleInstanceLock()) {
-  app.exit(0);
-} else {
-  app.on('second-instance', () => {
-    const w = liveWindow();
-    if (!w) return;
-    if (w.isMinimized()) w.restore();
+function bringWindowFront(): void {
+  const w = liveWindow();
+  if (!w) return;
+  if (w.isMinimized()) w.restore();
+  if (handsOff) {
+    // Keep E2E test runs hands-off so they never steal Dan's keyboard focus.
+    w.showInactive();
+  } else {
     w.show();
     w.focus();
+  }
+}
+
+function handleExternalUrl(rawUrl: string, bypassRules = false): { queued?: boolean; action?: 'reject' | 'open' | 'pick'; spaceId?: string } {
+  const normalized = normalizeExternalUrl(rawUrl);
+  if (!normalized) {
+    log('link-router', 'ignored non-http(s) or malformed external URL');
+    return { action: 'reject' };
+  }
+  if (!appStarted || !browser) {
+    if (pendingExternalUrls.length >= MAX_EXTERNAL_LINK_QUEUE) {
+      log('link-router', `dropped external URL: startup queue full (${MAX_EXTERNAL_LINK_QUEUE})`);
+      return { action: 'reject' };
+    }
+    pendingExternalUrls.push({ url: normalized.url, bypassRules });
+    return { queued: true };
+  }
+  const res = browser.receiveExternalLink(normalized.url, { bypassRules });
+  if (res.action !== 'reject') bringWindowFront();
+  return res;
+}
+
+function drainPendingExternalUrls(): void {
+  if (!appStarted || !browser) return;
+  while (pendingExternalUrls.length > 0) {
+    const next = pendingExternalUrls.shift()!;
+    const res = browser.receiveExternalLink(next.url, { bypassRules: next.bypassRules });
+    if (res.action !== 'reject') bringWindowFront();
+  }
+}
+
+// Register macOS open-url BEFORE app.whenReady() so cold-launch URLs are never dropped.
+app.on('open-url', (event, url) => {
+  event.preventDefault();
+  handleExternalUrl(url, false);
+});
+
+const coldArgUrl = extractExternalUrlFromArgv(process.argv.slice(1));
+if (coldArgUrl) pendingExternalUrls.push({ url: coldArgUrl, bypassRules: Boolean(args['bypass-link-rules']) });
+
+// One running copy per data folder. Isolated E2E test runs (--user-data-dir) skip the single-instance
+// lock so automated tests never collide with a running Bulkhead instance.
+const isolatedTestInstance = __E2E__ && Boolean(arg('user-data-dir'));
+if (!isolatedTestInstance && !app.requestSingleInstanceLock()) {
+  app.exit(0);
+} else {
+  app.on('second-instance', (_event, argv) => {
+    bringWindowFront();
+    const url = extractExternalUrlFromArgv(argv.slice(1));
+    if (url) handleExternalUrl(url, argv.includes('--bypass-link-rules'));
   });
   void app.whenReady().then(start).catch((e) => {
     log('error', `startup failed: ${e?.stack ?? e}`);
@@ -429,6 +485,37 @@ async function start(): Promise<void> {
     else void menus?.popup(kind, typeof id === 'string' ? id : null, at);
   });
 
+  // Default Browser registration IPC: strictly shell-only.
+  const readDefaultBrowserStatus = () => {
+    if (__E2E__ && testDefaultBrowser) {
+      return {
+        isDefault: testDefaultBrowser.http && testDefaultBrowser.https,
+        http: testDefaultBrowser.http,
+        https: testDefaultBrowser.https,
+        platform: process.platform,
+      };
+    }
+    const httpOk = app.isDefaultProtocolClient('http');
+    const httpsOk = app.isDefaultProtocolClient('https');
+    return { isDefault: httpOk && httpsOk, http: httpOk, https: httpsOk, platform: process.platform };
+  };
+  ipcMain.handle('settings:default-browser-status', (e) => {
+    if (!fromShell(e)) return { isDefault: false, http: false, https: false, platform: process.platform };
+    return readDefaultBrowserStatus();
+  });
+  ipcMain.handle('settings:set-default-browser', (e) => {
+    if (!fromShell(e)) return { ok: false, isDefault: false, http: false, https: false, platform: process.platform };
+    if (__E2E__ && testDefaultBrowser) {
+      testDefaultBrowser = { http: true, https: true };
+      return { ok: true, ...readDefaultBrowserStatus() };
+    }
+    const httpSet = app.setAsDefaultProtocolClient('http');
+    const httpsSet = app.setAsDefaultProtocolClient('https');
+    const status = readDefaultBrowserStatus();
+    log('app', `set default browser requested (http=${httpSet}, https=${httpsSet}, nowDefault=${status.isDefault})`);
+    return { ok: httpSet || httpsSet || status.isDefault, ...status };
+  });
+
   // Import & Migrate IPC: strictly shell-only, read-only on external sources, backup-first on apply.
   ipcMain.handle('import:load', (e) => {
     if (!fromShell(e) || !config) return { error: 'unavailable' };
@@ -547,6 +634,8 @@ async function start(): Promise<void> {
   await win.loadFile(path.join(__dirname, 'shell', 'index.html'));
   await whenDistributionReady((m) => log('engine', m));
   b.start();
+  appStarted = true;
+  drainPendingExternalUrls();
   push();
 
   // Agents can connect from here on. Nothing listens unless there is someone it could be for:
@@ -614,6 +703,8 @@ async function start(): Promise<void> {
       setImportHome: (dir) => {
         testImportHome = dir;
       },
+      openExternalUrl: (url, bypassRules) => handleExternalUrl(url, bypassRules),
+      defaultBrowserStatus: () => readDefaultBrowserStatus(),
       quit: () => void quit(),
     });
   }

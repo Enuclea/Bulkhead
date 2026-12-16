@@ -8,8 +8,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { signal } from '@preact/signals';
 import type { ActionState } from '../engine/engine.ts';
 import { MAX_NOTE, ONBOARD_APP_PROMPT } from '../browser/agents.ts';
-import type { AgentItemView, AgentView, AppView, CertificateView, Command, CompanionView, CountView, LentMark, LookView, MediaView, RailItem, RailSpace, ShellState, SwitcherEntry, TabView, WarpView, WatchView } from '../browser/shell-state.ts';
+import type { AgentItemView, AgentView, AppView, CertificateView, Command, CompanionView, CountView, LentMark, LinkPickerView, LookView, MediaView, RailItem, RailSpace, SettingsView, ShellState, SwitcherEntry, TabView, WarpView, WatchView } from '../browser/shell-state.ts';
 import { displayUrl, pastedText, validateAppUrl, validateTemplateAppUrl } from '../core/address.ts';
+import { redactUrlForDisplay, splitUrlForDisplay } from '../core/link-router.ts';
 import { cycleInlineAutocomplete, stepInlineAutocomplete, type InlineAutocompleteState } from '../core/autocomplete.ts';
 import { formatCount, type CountFrom } from '../core/counts.ts';
 import { PAGE_RADIUS } from '../core/frame.ts';
@@ -30,6 +31,10 @@ type Api = {
   ready(): void;
   send(command: Command): void;
   menu(kind: string, id: string | null, at: { x: number; y: number }): void;
+  settings?: {
+    defaultBrowserStatus(): Promise<{ isDefault: boolean; http: boolean; https: boolean; platform: string }>;
+    setDefaultBrowser(): Promise<{ ok: boolean; isDefault: boolean; http: boolean; https: boolean; platform: string }>;
+  };
   importMigrate?: ImportMigrateApi;
 };
 
@@ -1752,6 +1757,336 @@ function Switcher({ entries }: { entries: SwitcherEntry[] }) {
   );
 }
 
+/* ---------- external link Space Picker (decision D36) ---------- */
+
+function LinkPicker({ p }: { p: LinkPickerView }) {
+  const input = useRef<HTMLInputElement>(null);
+  const [search, setSearch] = useState('');
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const [remember, setRemember] = useState(false);
+
+  useEffect(() => {
+    setSearch('');
+    setRemember(false);
+    const activeIdx = p.spaces.findIndex((sp) => sp.active);
+    setSelectedIdx(activeIdx >= 0 ? activeIdx : 0);
+    requestAnimationFrame(() => input.current?.focus());
+  }, [p.id]);
+
+  const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = p.spaces.filter((sp) => words.every((w) => sp.name.toLowerCase().includes(w)));
+  const at = Math.min(selectedIdx, Math.max(0, shown.length - 1));
+  const current = shown[at] ?? null;
+  const safeUrl = redactUrlForDisplay(p.url);
+  const parts = splitUrlForDisplay(safeUrl);
+  const rememberBlocked = Boolean(current?.incognito) || p.sharedSignInHost || p.lockedRuleProtected;
+
+  const pickSpace = (sp: LinkPickerView['spaces'][number] | undefined): void => {
+    if (!sp) return;
+    send({ type: 'link-pick-space', spaceId: sp.id, remember: remember && !sp.incognito && !p.sharedSignInHost && !p.lockedRuleProtected });
+  };
+
+  const onKeyDown = (e: KeyboardEvent): void => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      send({ type: 'link-pick-cancel' });
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (shown.length > 0) setSelectedIdx(Math.min(at + 1, shown.length - 1));
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (shown.length > 0) setSelectedIdx(Math.max(at - 1, 0));
+      return;
+    }
+    if (e.key === 'Enter') {
+      const target = e.target as HTMLElement | null;
+      if (target && target.tagName === 'BUTTON') return;
+      e.preventDefault();
+      if (current) pickSpace(current);
+      return;
+    }
+    if (/^[1-9]$/.test(e.key) && ((search === '' && !e.ctrlKey && !e.altKey) || e.metaKey)) {
+      const idx = Number(e.key) - 1;
+      if (idx >= 0 && idx < shown.length) {
+        e.preventDefault();
+        pickSpace(shown[idx]);
+      }
+    }
+  };
+
+  return (
+    <div class="lp-wrap" data-k="link-picker" onKeyDown={onKeyDown}>
+      <div class="lp-card" role="dialog" aria-modal="true" aria-label="Open external link in Space">
+        <div class="lp-head">
+          <div class="lp-title-row">
+            <h2>Open External Link</h2>
+            {p.queueLength > 1 ? (
+              <span class="lp-queue" data-k="link-picker-queue">{`1 of ${p.queueLength} links`}</span>
+            ) : null}
+          </div>
+          <div class="lp-url" data-k="link-picker-url" title={safeUrl}>
+            <span class="lp-url-pre">{parts.prefix}</span>
+            <strong class="lp-host" data-k="link-picker-host">{parts.host}</strong>
+            <span class="lp-url-suf">{parts.suffix}</span>
+          </div>
+        </div>
+
+        {p.privacyLocked ? (
+          <div class="lp-plock" data-k="link-picker-privacy-lock">
+            <div class="lp-plock-msg">
+              <Icon name="shield" />
+              <span>
+                Privacy Lock is active: only exempt Spaces and Incognito are shown.
+                {p.lockedRuleSuppressed ? ' A saved rule for this host was held back because its Space is locked.' : ''}
+              </span>
+            </div>
+            <button type="button" class="btn sm" data-k="link-picker-unlock" onClick={() => send({ type: 'privacy-unlock' })}>
+              Unlock Privacy Lock
+            </button>
+          </div>
+        ) : null}
+
+        <input
+          ref={input}
+          class="lp-search"
+          data-k="link-picker-search"
+          type="text"
+          placeholder="Filter Spaces… (or press 1–9)"
+          value={search}
+          spellcheck={false}
+          onInput={(e) => {
+            setSearch((e.currentTarget as HTMLInputElement).value);
+            setSelectedIdx(0);
+          }}
+        />
+
+        <div class="lp-list" data-k="link-picker-list" role="listbox" aria-label="Choose a Space">
+          {shown.map((sp, i) => (
+            <button
+              key={sp.id}
+              type="button"
+              class="lp-row"
+              role="option"
+              aria-selected={i === at}
+              data-k={`link-picker-space-${sp.id}`}
+              onMouseEnter={() => setSelectedIdx(i)}
+              onClick={() => pickSpace(sp)}
+            >
+              <span class="lp-key" aria-hidden="true">{search === '' && i < 9 ? String(i + 1) : ''}</span>
+              <span class="ico sm" style={tileVars(sp.color, sp.iconBackground)}>
+                <Mark icon={sp.icon} fallback={sp.abbr} />
+              </span>
+              <span class="lp-name">{sp.name}</span>
+              <span class="lp-badges">
+                {sp.active ? <span class="lp-badge active">Active</span> : null}
+                {sp.incognito ? <span class="lp-badge">Incognito</span> : null}
+              </span>
+            </button>
+          ))}
+          {shown.length === 0 ? (
+            <p class="lp-none" data-k="link-picker-empty">
+              {p.privacyLocked ? 'No exempt Spaces match. Open in Incognito or unlock Privacy Lock.' : 'No Spaces match.'}
+            </p>
+          ) : null}
+        </div>
+
+        <label class={`lp-remember${rememberBlocked ? ' disabled' : ''}`} data-k="link-picker-remember-label">
+          <input
+            type="checkbox"
+            data-k="link-picker-remember"
+            checked={remember && !rememberBlocked}
+            disabled={rememberBlocked}
+            onChange={(e) => setRemember((e.currentTarget as HTMLInputElement).checked)}
+          />
+          {p.sharedSignInHost ? (
+            <span data-k="link-picker-shared-signin-note">
+              <code class="lp-host-inline">{p.host}</code> is a shared sign-in host and always asks which Space to open in.
+            </span>
+          ) : p.lockedRuleProtected ? (
+            <span data-k="link-picker-locked-rule-note">
+              Saved rule for <code class="lp-host-inline">{p.host}</code> is protected while Privacy Lock is active.
+            </span>
+          ) : (
+            <span>
+              Always open <code class="lp-host-inline">{p.host}</code> in this Space
+              {current?.incognito ? ' (not available for Incognito)' : ''}
+            </span>
+          )}
+        </label>
+
+        <div class="lp-foot">
+          <button
+            type="button"
+            class="btn lp-incog"
+            data-k="link-picker-incognito"
+            title="Open in a clean ephemeral Incognito session wiped on close (never saves a rule)"
+            onClick={() => send({ type: 'link-pick-incognito' })}
+          >
+            <Icon name="mask" />
+            <span>Open in Incognito</span>
+          </button>
+          <div class="lp-foot-right">
+            <button type="button" class="btn" data-k="link-picker-cancel" onClick={() => send({ type: 'link-pick-cancel' })}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              class="btn primary"
+              data-k="link-picker-open"
+              disabled={!current}
+              onClick={() => current && pickSpace(current)}
+            >
+              Open
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------- Settings panel: Default Browser & External Link Rules ---------- */
+
+function SettingsPanel({ s }: { s: SettingsView }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [status, setStatus] = useState<{ loading: boolean; isDefault: boolean; http: boolean; https: boolean; platform: string; requested: boolean }>({
+    loading: true,
+    isDefault: false,
+    http: false,
+    https: false,
+    platform: 'darwin',
+    requested: false,
+  });
+
+  useEffect(() => {
+    box.current?.focus();
+    let cancelled = false;
+    void api.settings
+      ?.defaultBrowserStatus()
+      .then((res) => {
+        if (!cancelled && res) setStatus((prev) => ({ ...prev, loading: false, ...res }));
+      })
+      .catch(() => {
+        if (!cancelled) setStatus((prev) => ({ ...prev, loading: false }));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const requestDefault = async (): Promise<void> => {
+    try {
+      const res = await api.settings?.setDefaultBrowser();
+      if (res) setStatus({ loading: false, isDefault: res.isDefault, http: res.http, https: res.https, platform: res.platform, requested: true });
+    } catch {}
+  };
+
+  return (
+    <div
+      ref={box}
+      class="set-wrap"
+      data-k="settings-panel"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          send({ type: 'settings-close' });
+        }
+      }}
+    >
+      <div class="set-card">
+        <div class="set-head">
+          <h2>Settings</h2>
+          <button type="button" class="btn" data-k="settings-close" onClick={() => send({ type: 'settings-close' })}>
+            Done
+          </button>
+        </div>
+
+        <section class="set-sec" data-k="settings-default-browser">
+          <h3>Default Browser</h3>
+          <div class="set-db-row">
+            <div class="set-db-info">
+              <span class={`set-pill${status.isDefault ? ' ok' : ''}`} data-k="settings-default-status">
+                {status.loading ? 'Checking…' : status.isDefault ? 'Bulkhead is your default browser' : 'Bulkhead is not the default browser'}
+              </span>
+              <p class="set-note">
+                {status.requested && !status.isDefault
+                  ? 'macOS may prompt you to confirm in System Settings → Desktop & Dock → Default web browser.'
+                  : 'Set Bulkhead as your Mac default browser to route external links through the Space Picker. macOS may prompt in System Settings → Desktop & Dock → Default web browser.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              class={`btn${status.isDefault ? '' : ' primary'}`}
+              data-k="settings-set-default"
+              onClick={() => void requestDefault()}
+            >
+              {status.isDefault ? 'Re-register Default Browser' : 'Set as Default Browser'}
+            </button>
+          </div>
+        </section>
+
+        <section class="set-sec" data-k="settings-link-rules">
+          <h3>External Link Rules</h3>
+          <p class="set-note">
+            Bulkhead never auto-matches external links by default. Every external link opens the Space Picker unless you explicitly save an exact-hostname rule below (or check &ldquo;Always open&rdquo; in the picker). Shared sign-in hosts such as <code class="lp-host-inline">login.microsoftonline.com</code> and <code class="lp-host-inline">accounts.google.com</code> are never auto-routed.
+          </p>
+          {s.notice ? (
+            <p class="set-warn set-notice" data-k="settings-notice">{s.notice}</p>
+          ) : null}
+          {s.privacyLocked && s.hiddenRuleCount > 0 ? (
+            <p class="set-warn" data-k="settings-hidden-rules">
+              {`${s.hiddenRuleCount} saved ${s.hiddenRuleCount === 1 ? 'rule is' : 'rules are'} hidden while Privacy Lock is active.`}
+            </p>
+          ) : null}
+          {s.rules.length === 0 ? (
+            <p class="set-empty" data-k="settings-rules-empty">
+              No saved link rules. Every external link will ask which Space to open in.
+            </p>
+          ) : (
+            <div class="set-rules" data-k="settings-rules-list">
+              {s.rules.map((r) => (
+                <div key={r.host} class="set-rule-row" data-k={`settings-rule-${r.host}`}>
+                  <code class="set-host">{r.host}</code>
+                  <select
+                    class="set-select"
+                    aria-label={`Target Space for ${r.host}`}
+                    data-k={`settings-rule-space-${r.host}`}
+                    value={r.stale ? '' : r.spaceId}
+                    onChange={(e) => {
+                      const nextId = (e.currentTarget as HTMLSelectElement).value;
+                      if (nextId) send({ type: 'link-rule-set', host: r.host, spaceId: nextId });
+                    }}
+                  >
+                    {r.stale ? (
+                      <option value="" disabled>{`Unavailable (${r.spaceId})`}</option>
+                    ) : null}
+                    {s.spaces.map((sp) => (
+                      <option key={sp.id} value={sp.id}>{sp.name}</option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    class="btn sm danger"
+                    data-k={`settings-rule-delete-${r.host}`}
+                    onClick={() => send({ type: 'link-rule-delete', host: r.host })}
+                  >
+                    Delete
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
+
 /* ---------- choosing a region for a screenshot ---------- */
 
 const sel = signal<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
@@ -3114,7 +3449,9 @@ function Stage({ s }: { s: ShellState }) {
   const a = s.active;
   const sp = s.space;
   let body = null;
-  if (s.switcher) body = <Switcher entries={s.switcher} />;
+  if (s.linkPicker) body = <LinkPicker p={s.linkPicker} />;
+  else if (s.settings) body = <SettingsPanel s={s.settings} />;
+  else if (s.switcher) body = <Switcher entries={s.switcher} />;
   else if (s.region) body = <Region image={s.region} />;
   else if (s.markup) body = <Markup image={s.markup} />;
   else if (s.look) body = <Look l={s.look} colors={s.colors} locked={Boolean(s.privacyLock)} />;

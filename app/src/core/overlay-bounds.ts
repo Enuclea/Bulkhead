@@ -15,6 +15,8 @@ export type OverlayVisibilityInput = {
   markup?: unknown;
   look?: unknown;
   importMigrate?: unknown;
+  linkPicker?: unknown;
+  settings?: unknown;
 };
 export type OverlayLimits = {
   maxWidth: number;
@@ -24,11 +26,12 @@ export type OverlayLimits = {
 };
 
 // Floating overlay is shown only when there is a notice or site prompt AND no full-stage shell
-// cover (switcher, region capture, Mark Up editor, Look panel, Import & Migrate) is active.
+// cover (switcher, region capture, Mark Up editor, Look panel, Import & Migrate, Space Picker,
+// Settings) is active.
 export function shouldShowOverlay(s: OverlayVisibilityInput): boolean {
   const hasContent = Boolean(s.notice || (s.sitePrompts && s.sitePrompts.length > 0));
   if (!hasContent) return false;
-  if (s.switcher || s.region || s.markup || s.look || s.importMigrate) return false;
+  if (s.switcher || s.region || s.markup || s.look || s.importMigrate || s.linkPicker || s.settings) return false;
   return true;
 }
 

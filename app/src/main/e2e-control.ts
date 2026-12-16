@@ -34,6 +34,8 @@ type Deps = {
   // The networks the test says this Mac is on, or null for the ones it is really on.
   setNetworks: (list: Present[] | null) => void;
   setImportHome: (dir: string | null) => void;
+  openExternalUrl: (url: string, bypassRules: boolean) => { queued?: boolean; action?: 'reject' | 'open' | 'pick'; spaceId?: string };
+  defaultBrowserStatus: () => { isDefault: boolean; http: boolean; https: boolean; platform: string };
   quit: () => void;
 };
 
@@ -354,6 +356,8 @@ export async function startControl(deps: Deps): Promise<void> {
       deps.setImportHome(typeof dir === 'string' ? dir : null);
       return true;
     },
+    externalUrl: ({ url, bypassRules }) => deps.openExternalUrl(String(url ?? ''), Boolean(bypassRules)),
+    defaultBrowserStatus: () => deps.defaultBrowserStatus(),
     // The networks this Mac is really on, and where MCP as it is set would listen on them.
     // Nothing is opened by asking.
     realNetworks: () => {

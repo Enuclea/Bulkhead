@@ -16,6 +16,13 @@ asar: true
 # English-only Chromium locales (decision D6).
 electronLanguages:
   - en
+# Declare http/https URL handling so macOS recognizes Bulkhead as a valid default web browser (decision D36).
+protocols:
+  - name: Web URL
+    role: Viewer
+    schemes:
+      - http
+      - https
 mac:
   category: public.app-category.productivity
   icon: build/icon.icns

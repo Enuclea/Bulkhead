@@ -17,7 +17,6 @@ import { clampVolume, isMediaAction, sanitizeReport, TrailingMediaLimiter, type 
 import { errorName, isPrivateCertServer, maySetAside, secureServerOf, serverOf } from '../core/certificates.ts';
 import { formatPopupTitle, sanitizePopupOptions } from '../core/popups.ts';
 import { HintMemory, hintValues, takesHints, withHints } from '../core/client-hints.ts';
-import { withoutHints } from '../core/user-agent.ts';
 import { afterEmit } from './after-emit.ts';
 import { routeFrames } from './extensions/bridge.ts';
 import { SpaceExtensions } from './extensions/host.ts';
@@ -973,7 +972,8 @@ export class ElectronEngine implements Engine {
     // never the detailed ones, so a site sees a user agent that says Chrome from a browser that
     // doesn't answer like one. These two handlers fill the gap, per space: one notes what a
     // page's site asked for, the other adds the headers. See core/client-hints.ts. The second
-    // also sees to it that a page told Bulkhead's own name gets that and no hints (see outgoing).
+    // also sees to it that a page told Bulkhead's own name carries that User-Agent alongside
+    // Chromium's honest client hints (see outgoing).
     ses.webRequest.onHeadersReceived((details, callback) => {
       callback({});
       if (details.resourceType !== 'mainFrame') return;
@@ -1131,30 +1131,27 @@ export class ElectronEngine implements Engine {
   }
 
   // One request's headers as they should go out, or null to leave them as they are. A page load
-  // goes out under the name its destination is told (Bulkhead's own or Chrome's), whatever the tab
-  // was using when the load began. A request under Bulkhead's own name carries no client hints;
-  // any other gets the ones Chromium would send.
+  // goes out under the name its destination is told (Bulkhead's Chromium-derivative name or
+  // Chrome's), whatever the tab was using when the load began. Every secure request carries the
+  // Chromium client hints matching navigator.userAgentData.
   private outgoing(rec: PartitionRecord, details: Electron.OnBeforeSendHeadersListenerDetails): Record<string, string> | null {
     const own = this.opts.ownName;
     let headers = details.requestHeaders;
     let changed = false;
     const ua = Object.keys(headers).find((n) => n.toLowerCase() === 'user-agent');
-    if (own && ua) {
-      if (details.resourceType === 'mainFrame') {
-        const naming = details.webContentsId === undefined ? undefined : this.naming.get(details.webContentsId);
-        if (naming) {
-          const referer = Object.keys(headers).find((n) => n.toLowerCase() === 'referer');
-          naming.referrer = referer ? headers[referer]! : null;
-        }
-        const usual = rec.session.getUserAgent();
-        const want = own.to(details.url) ? own.userAgent : usual;
-        // Only ever one of our two for the other: a user agent set some other way is left alone.
-        if (headers[ua] !== want && (headers[ua] === own.userAgent || headers[ua] === usual)) {
-          headers = { ...headers, [ua]: want };
-          changed = true;
-        }
+    if (own && ua && details.resourceType === 'mainFrame') {
+      const naming = details.webContentsId === undefined ? undefined : this.naming.get(details.webContentsId);
+      if (naming) {
+        const referer = Object.keys(headers).find((n) => n.toLowerCase() === 'referer');
+        naming.referrer = referer ? headers[referer]! : null;
       }
-      if (headers[ua] === own.userAgent) return withoutHints(headers) ?? (changed ? headers : null);
+      const usual = rec.session.getUserAgent();
+      const want = own.to(details.url) ? own.userAgent : usual;
+      // Only ever one of our two for the other: a user agent set some other way is left alone.
+      if (headers[ua] !== want && (headers[ua] === own.userAgent || headers[ua] === usual)) {
+        headers = { ...headers, [ua]: want };
+        changed = true;
+      }
     }
     return this.hinted(rec, headers, details) ?? (changed ? headers : null);
   }
