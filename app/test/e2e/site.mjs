@@ -600,7 +600,7 @@ if (cdn) void window.__loadManifest(cdn);
         req.on('end', () => {
           const body = Buffer.concat(chunks).toString('utf8');
           const sent = { method: req.method, body, headers: req.headers, order: req.rawHeaders.filter((_, i) => i % 2 === 0).map((n) => n.toLowerCase()) };
-          send(200, page('Hints POST', `<h1>Hints POST</h1><script>window.__sent = ${JSON.stringify(sent).replace(/</g, '\\u003c')}</script>`));
+          send(200, page('Hints POST', `<h1>Hints POST</h1><script>window.__sent = ${JSON.stringify(sent).replace(/</g, '\\u003c')}; window.__uaAtParse = navigator.userAgent;</script>`));
         });
         return undefined;
       }

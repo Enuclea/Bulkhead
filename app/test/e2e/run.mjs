@@ -594,10 +594,10 @@ async function browserChecks(site) {
     });
 
     /* --- a site that asks a browser to name itself --- */
-    // Google's sign-in host requires a browser to name itself (bare Chrome triggers rrk=46), while
-    // dropping Chromium's compatibility tokens and Client Hints downgrades sign-in to legacy
-    // WebLiteSignIn / unsupported-browser walls and contradicts navigator.userAgentData. So to a
-    // named host Bulkhead sends its Chromium-derivative User-Agent (Chrome/... Safari/... Bulkhead/...)
+    // Google's sign-in host asks a browser to name itself (bare Chrome can trigger account-dependent
+    // rrk=46 rejections), while dropping Chromium's compatibility tokens and Client Hints downgraded
+    // ServiceLogin to legacy WebLiteSignIn and contradicted navigator.userAgentData (see D35). So to
+    // a named host Bulkhead sends its Chromium-derivative User-Agent (Chrome/... Safari/... Bulkhead/...)
     // plus matching Chromium Client Hints, and returns to bare Chrome's for every other site.
     // The test names a host of its own, since it can't be Google's.
     await attempt('a site that asks a browser to name itself', async () => {
@@ -644,17 +644,21 @@ async function browserChecks(site) {
         error: await failed(),
       });
 
-      // A 307 POST redirect leaving the named host preserves the POST body and cookies without breaking UA compatibility.
+      // A 307 POST redirect leaving the named host preserves the POST body and cookies.
+      // By design (keepsBody in engine.ts), outgoing() sends Chrome's UA header while inline scripts
+      // during load see the tab's Chromium-derivative OWN UA before did-stop-loading restores Chrome's.
       await app.command({ type: 'navigate', input: `${named}/post-form?action=${encodeURIComponent(`${named}/go307?to=${encodeURIComponent(`${site.url}/hints-post`)}`)}` });
       const formTab = await app.activeAt('/post-form');
       await app.page(formTab.id, `document.getElementById('f').submit()`);
       const posted = await app.activeAt('/hints-post');
       const fifth = await sent(posted.id);
+      const fifthParseUa = await app.page(posted.id, 'window.__uaAtParse');
       const fifthScriptUa = await script(posted.id);
-      check('a 307 POST redirect away from the named host keeps method, body, cookies, and Chromium UA compatibility', fifth.method === 'POST' && fifth.body === 'state=oauth-ok' && CHROME.test(fifth.headers['user-agent']) && fifth.headers['sec-ch-ua'] === list(told.brands) && /oauth_in=1/.test(fifth.headers.cookie ?? '') && /AppleWebKit\/537\.36 \(KHTML, like Gecko\) Chrome\/\d+\.0\.0\.0 Safari\/537\.36/.test(fifthScriptUa) && !(await failed()), {
+      check('a 307 POST redirect away from the named host keeps method, body, cookies, Chrome header, own parse-time UA, and Chrome post-load UA', fifth.method === 'POST' && fifth.body === 'state=oauth-ok' && CHROME.test(fifth.headers['user-agent']) && fifth.headers['sec-ch-ua'] === list(told.brands) && /oauth_in=1/.test(fifth.headers.cookie ?? '') && OWN.test(fifthParseUa) && CHROME.test(fifthScriptUa) && !(await failed()), {
         method: fifth.method,
         body: fifth.body,
         ua: fifth.headers['user-agent'],
+        parseUa: fifthParseUa,
         scriptUa: fifthScriptUa,
         cookie: fifth.headers.cookie,
       });

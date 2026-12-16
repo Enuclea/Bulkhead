@@ -3,13 +3,13 @@
 // To nearly every site its user agent is Chrome's, word for word. Sites choose what to serve by
 // it, and a name they don't know gets a lesser page or none.
 //
-// Google's sign-in host (accounts.google.com) requires a narrow balance:
-//   - Spoofing bare Chrome without identifying the browser triggers Google's "This browser or app
-//     may not be secure" rejection (rrk=46, per its 2020 notice to browser developers).
+// Google's sign-in host (accounts.google.com) requires a narrow balance (see docs/decisions.md D35):
+//   - Spoofing bare Chrome without identifying the browser can trigger Google's account-dependent
+//     "This browser or app may not be secure" rejection (rrk=46; 2026-12-04 S2 finding).
 //   - Dropping Chromium's standard compatibility tokens (`AppleWebKit/537.36 (KHTML, like Gecko)
-//     Chrome/<major>.0.0.0 Safari/537.36`) and stripping `Sec-CH-UA*` headers causes Google to
-//     fail capability detection, downgrade sign-in to legacy `WebLiteSignIn` / unsupported-browser
-//     walls, and contradict `navigator.userAgentData`.
+//     Chrome/<major>.0.0.0 Safari/537.36`) and stripping `Sec-CH-UA*` headers caused Google to
+//     downgrade `ServiceLogin` to legacy `WebLiteSignIn` (with "Your browser is not supported
+//     anymore" reported on Gemini sign-in) and contradict `navigator.userAgentData`.
 //
 // So to the hosts listed here Bulkhead uses the standard Chromium-derivative shape (as Edge,
 // Opera, and Vivaldi do): the Chrome compatibility string followed by Bulkhead's own product
