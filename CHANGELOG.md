@@ -2,6 +2,17 @@
 
 All notable changes to Bulkhead are documented here.
 
+## [0.4.1] - 2026-12-20 - Public Alpha
+
+### Upstream Dependency & Runtime Update
+Maintenance release rolling in upstream runtime, browser engine, and dependency updates (no user-facing behavior or config schema changes; supersedes Dependabot PRs `#17`, `#22`, `#23`, and `#24`).
+
+- **`electron`:** `45.6.1` → `45.8.2` (updates bundled Chromium `156.0.8078.129` → `156.0.8078.159`, Node.js `24.23.0` → `24.24.0`, V8 `15.6.75.95` → `15.6.75.113`)
+- **`preact`:** `11.2.0` → `11.3.0`
+- **`@preact/signals`:** `2.11.4` → `2.12.0`
+- **`ws`:** `8.23.1` → `8.23.4`
+- **`typescript`:** `7.0.2` → `7.1.2`
+
 ## [0.4.0] - 2026-12-16 - Public Alpha
 
 ### Added
