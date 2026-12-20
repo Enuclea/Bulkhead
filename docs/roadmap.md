@@ -1,6 +1,6 @@
 # Bulkhead Browser Roadmap
 
-**Current status:** **`v0.4.0` Public Alpha** (macOS Apple Silicon).
+**Current status:** **`v0.4.1` Public Alpha** (macOS Apple Silicon).
 
 - **Releases & Verification:** [GitHub Releases](https://github.com/Enuclea/Bulkhead/releases/latest)
 - **Release Notes:** [CHANGELOG.md](../CHANGELOG.md)
@@ -8,7 +8,7 @@
 
 ---
 
-## Shipped in `v0.1.0` – `v0.4.0` Public Alpha (macOS Apple Silicon)
+## Shipped in `v0.1.0` – `v0.4.1` Public Alpha (macOS Apple Silicon)
 
 Phases 1–3 of the core browser, agent isolation model, Privacy Lock, Import & Migrate, and daily-driver polish are shipped:
 
@@ -22,6 +22,7 @@ Phases 1–3 of the core browser, agent isolation model, Privacy Lock, Import & 
 - **Privacy Lock & Import & Migrate (`v0.1.2` – `v0.2.0`):** Instant screen-share concealment of non-exempt Spaces with Touch ID / macOS LocalAuthentication unlock, plus a non-destructive Import & Migrate sandbox with a 30-day Ghosted holding Space.
 - **Native Floating Overlay & Rail Polish (`v0.3.0`):** Native zero-shift floating overlay (`#14`), pinned/searchable rail groups, tab right-click Close Right / Close All, scoped H6 site fence (`#13`), and sleeping app wake recovery (`#15`).
 - **Default-Browser Space Picker & Google/Gemini Auth (`v0.4.0`):** macOS `http`/`https` default-browser registration with a strictly picker-first external link Space Picker (explicit opt-in `link_rules`, shared SSO host safeguards, URL credential masking, ephemeral Incognito, Privacy Lock protection) and Google/Gemini Chromium-derivative auth (`#20`).
+- **Upstream Dependency & Runtime Update (`v0.4.1`):** Maintenance release rolling in upstream updates for Electron (`45.8.2`), `preact` (`11.3.0`), `@preact/signals` (`2.12.0`), `ws` (`8.23.4`), and `typescript` (`7.1.2`).
 - **Hardened Packaging & Supply Chain:** Space-scoped private-IP/local-only TOFU HTTPS/WSS certificate pinning, CRX3 publisher verification, consent-gated YAML config import/export, and official macOS `arm64` DMG releases signed with Apple Developer ID (hardened runtime + secure timestamp), notarized/stapled, checksummed (`SHA256SUMS.txt`), and backed by GitHub Sigstore build provenance attestations.
 
 ---
