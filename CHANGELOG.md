@@ -2,6 +2,15 @@
 
 All notable changes to Bulkhead are documented here.
 
+## [0.4.2] - 2026-12-20 - Public Alpha
+
+### Changed
+- **Shell & Privacy Lock Visual Polish (#26):** Refined Space Rail spacing and active edge indicators, Pinned Apps bar pills and active highlights, active tab tint and stage framing, and a cohesive gold Privacy Lock summary card with a higher-contrast **Unlock…** button (WCAG AA contrast across *Slate*, *Graphite*, and *Paper*).
+- **Narrow-Window Toolbar Wrapping (#26):** Wrapped the browser chrome tool row cleanly at `<= 1120px` so Settings, Extensions, and Privacy Lock controls no longer clip at `760–800px` window widths.
+
+### Fixed
+- **Initial Window Bounds Clamping (#26):** Clamped restored and default `BrowserWindow` dimensions to the matched display's `workArea` so saved bounds never overshoot smaller displays.
+
 ## [0.4.1] - 2026-12-20 - Public Alpha
 
 ### Upstream Dependency & Runtime Update
