@@ -13,6 +13,7 @@ import { ONEPASSWORD_STORE_ID, resolveDefaults, validateConfig } from '../config
 import { mergeConfig } from '../core/layout.ts';
 import { PAGE_RADIUS } from '../core/frame.ts';
 import { THEMES, resolveTheme, type ThemeName, type ThemePref } from '../core/theme.ts';
+import { resolveInitialWindowBounds } from '../core/window-bounds.ts';
 import { drivingSwitches } from '../core/switches.ts';
 import { MAX_EXTERNAL_LINK_QUEUE, extractExternalUrlFromArgv, normalizeExternalUrl } from '../core/link-router.ts';
 import { NAMED_HOSTS, chromeUserAgent, namesItselfTo, ownUserAgent } from '../core/user-agent.ts';
@@ -861,13 +862,7 @@ function ensureOnePasswordHost(ownHostDir: string, hostDirs: string[]): void {
 }
 
 function restoredBounds(): { x?: number; y?: number; width: number; height: number } {
-  const saved = state?.data.window;
-  const fallback = { width: 1360, height: 900 };
-  if (!saved || !(saved.width >= 400) || !(saved.height >= 300)) return fallback;
-  if (saved.x === undefined || saved.y === undefined) return { width: saved.width, height: saved.height };
-  // Only where a display still is: an unplugged monitor mustn't leave the window off screen.
-  const visible = screen.getAllDisplays().some((d) => saved.x! < d.bounds.x + d.bounds.width - 80 && saved.x! + saved.width > d.bounds.x + 80 && saved.y! >= d.bounds.y - 10 && saved.y! < d.bounds.y + d.bounds.height - 80);
-  return visible ? { x: saved.x, y: saved.y, width: saved.width, height: saved.height } : { width: saved.width, height: saved.height };
+  return resolveInitialWindowBounds(state?.data.window, screen.getAllDisplays(), screen.getPrimaryDisplay().workArea);
 }
 
 // Quit: remember what's open, wipe incognito spaces, close every native host, then leave. The
