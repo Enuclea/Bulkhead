@@ -115,6 +115,18 @@ export function startTestSite({ port = 0 } = {}) {
 <div style="height:9000px"></div>${PROBE}`),
         );
       }
+      // Controls as a page leaves them before anyone types: ones whose value never equals their
+      // default attribute, and ones the page's own script filled in.
+      case '/controls':
+        return send(
+          200,
+          page('Controls', `<h1>Controls</h1>
+<p><select id="plain"><option>One</option><option>Two</option></select> <select id="hint"><option value="" disabled>Pick one</option><option>One</option></select></p>
+<p><input id="range" type="range"> <input id="color" type="color"> <input id="number" type="number" value="not a number"></p>
+<p><input id="filled"> <input id="ticked" type="checkbox"> <textarea id="hidden" style="display:none"></textarea></p>
+<p><input id="text" placeholder="Text"> <input id="picker" readonly> <input id="upload" type="file" style="display:none"></p>
+<script>filled.value = 'from the page'; ticked.checked = true; hidden.value = 'a token';</script>`),
+        );
       case '/leave':
         return send(
           200,

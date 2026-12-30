@@ -1313,7 +1313,61 @@ async function browserChecks(site) {
       check('waking carries sessionStorage across', (await app.page(t.id, 'sessionStorage.getItem("token")')) === 's3cret');
       const hist = await app.ctl('history', { id: t.id });
       check('waking keeps Back and Forward history', hist.urls.length >= 3 && hist.urls.some((u) => u.endsWith('/p1')) && hist.urls[hist.index].endsWith('/long'), hist);
+
+      // The note came back with the page and nobody has touched it since, so the tab may sleep
+      // again, and the note comes back again.
+      await app.command({ type: 'new-tab', url: `${site.url}/account` });
+      const again = await app.item((i) => i.id === t.id && i.state === 'sleeping', MINUTE * 5 + 5000, 'the woken tab to sleep again').catch(() => null);
+      check('a woken page nobody touched sleeps again', Boolean(again), (await app.item((i) => i.id === t.id)).state);
+      await app.command({ type: 'select-item', id: t.id });
+      await app.item((i) => i.id === t.id && i.state === 'awake' && i.url.includes('/long'), 8000, 'the tab to wake again');
+      const noteAgain = await waitFor(async () => (await app.page(t.id, 'document.getElementById("note")?.value')) || null, 5000, 'the note').catch(() => '');
+      check('and still has the typed text when it wakes', noteAgain === 'a note that must survive', noteAgain);
       await app.page(t.id, 'document.getElementById("note").value = ""; true');
+
+      // Only what you entered counts as unsaved. Each of these pages is clicked, so each is a page
+      // you've used; the first is otherwise left as the page made it.
+      const controls = async (use) => {
+        await app.command({ type: 'new-tab', url: `${site.url}/controls` });
+        const tab = await app.activeAt('/controls');
+        await waitFor(async () => (await app.page(tab.id, 'document.readyState')) === 'complete', 8000, 'the controls to load');
+        const press = async (selector) => {
+          const at = await app.page(tab.id, `(() => { const r = document.querySelector('${selector}').getBoundingClientRect(); return { x: Math.round(r.right - 6), y: Math.round(r.top + r.height / 2) }; })()`);
+          await app.ctl('click', { id: tab.id, ...at });
+          await sleep(100);
+        };
+        await press('h1');
+        await use?.(tab, press);
+        return tab;
+      };
+      const left = await controls();
+      const typed = await controls(async (tab, press) => {
+        await app.ctl('type', { id: tab.id, selector: '#text', text: 'half a sentence' });
+        await press('h1');
+      });
+      let moved = '50';
+      const slid = await controls(async (tab, press) => {
+        await press('#range');
+        moved = await app.page(tab.id, 'document.getElementById("range").value');
+        await press('h1');
+      });
+      const picked = await controls((tab) => app.page(tab.id, 'document.getElementById("picker").value = "2026-03-04"; true'));
+      const chosen = await controls((tab) => app.page(tab.id, `(() => { const d = new DataTransfer(); d.items.add(new File(['x'], 'x.txt')); document.getElementById('upload').files = d.files; return true; })()`));
+      await app.command({ type: 'new-tab', url: `${site.url}/account` });
+      const slept = await app.item((i) => i.id === left.id && i.state === 'sleeping', MINUTE * 5 + 5000, 'the untouched form to sleep').catch(() => null);
+      check('controls the page set up itself do not keep a tab from sleeping', Boolean(slept), (await app.item((i) => i.id === left.id)).state);
+      await sleep(MINUTE * 8);
+      const stateOf = async (tab) => (await app.item((i) => i.id === tab.id)).state;
+      check('text you typed keeps its tab from sleeping after you click elsewhere', (await stateOf(typed)) === 'frozen', await stateOf(typed));
+      check('so does a slider you moved', moved !== '50' && (await stateOf(slid)) === 'frozen', { moved, state: await stateOf(slid) });
+      check('and a read-only field filled by a picker', (await stateOf(picked)) === 'frozen', await stateOf(picked));
+      check('and a file chosen through a hidden control', (await stateOf(chosen)) === 'frozen', await stateOf(chosen));
+      for (const tab of [left, typed, slid, picked, chosen]) {
+        await app.command({ type: 'sleep-item', id: tab.id });
+        await app.item((i) => i.id === tab.id && i.state === 'sleeping', 5000, 'the tab to sleep');
+        await app.command({ type: 'close-item', id: tab.id });
+      }
+      await app.command({ type: 'select-item', id: t.id });
 
       // Audio: a hidden tab playing sound (muted here, so nobody hears the test) stays awake.
       await app.command({ type: 'mute-space', id: 'sp-bravo', muted: true });

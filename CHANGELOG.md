@@ -2,6 +2,15 @@
 
 All notable changes to Bulkhead are documented here.
 
+## [0.4.3] - 2026-12-30 - Public Alpha
+
+### Fixed
+- **Tabs Kept From Sleeping by Forms Nobody Filled In:** A hidden tab froze but never slept, and kept its memory, when its page had a drop-down with no default marked, a slider, a color picker, or fields filled in by the page's own script. Only input you entered now counts as unsaved.
+
+### Changed
+- **`electron`:** `45.8.2` → `45.8.3` (same bundled Chromium `156.0.8078.159`, Node.js `24.24.0` and V8 `15.6.75.113`).
+- **Tailscale and ZeroTier Notes:** Both are now recorded as recognised on a real Mac, with pairing and lending checked over a real Tailscale address. Connecting from a second machine over either is still untried.
+
 ## [0.4.2] - 2026-12-20 - Public Alpha
 
 ### Changed

@@ -46,11 +46,36 @@ const FACTS = `(() => {
     items = {};
     for (let i = 0; i < sessionStorage.length; i++) { const k = sessionStorage.key(i); items[k] = sessionStorage.getItem(k); }
   } catch { items = null; }
-  const dirty = [...document.querySelectorAll('input, textarea, select')].some((e) => {
-    if (e.disabled || e.type === 'hidden' || e.type === 'submit' || e.type === 'button' || e.type === 'password') return false;
-    if (e.tagName === 'SELECT') return [...e.options].some((o) => o.selected !== o.defaultSelected);
+  // Not as the page's markup would have it. Read off a new element where the default attribute isn't
+  // what an untouched control holds: a slider starts at its middle, a color at black.
+  const changed = (e) => {
+    if (e.tagName === 'SELECT') {
+      const all = [...e.options];
+      if (e.multiple || e.size > 1) return all.some((o) => o.selected !== o.defaultSelected);
+      // With no default marked, a drop-down shows its first choice that isn't disabled.
+      const start = all.findLast((o) => o.defaultSelected) ?? all.find((o) => !o.disabled && !o.parentElement.disabled);
+      return e.selectedIndex !== (start ? start.index : -1);
+    }
+    if (e.tagName === 'TEXTAREA') return e.value !== e.defaultValue;
     if (e.type === 'checkbox' || e.type === 'radio') return e.checked !== e.defaultChecked;
-    return e.value !== e.defaultValue;
+    if (e.type === 'file') return e.files.length > 0;
+    const fresh = document.createElement('input');
+    for (const name of ['type', 'min', 'max', 'step', 'value']) if (e.hasAttribute(name)) fresh.setAttribute(name, e.getAttribute(name));
+    return e.value !== fresh.value;
+  };
+  // By you, not by the page's own script. Chromium marks a control you edited once you leave it
+  // (:user-valid or :user-invalid). It doesn't mark a slider, a color, a number's arrows, or a
+  // read-only field a picker fills, so those count when you could see them. A chosen file always
+  // counts: the control that holds it is often hidden behind a button.
+  const yours = (e) =>
+    e.type === 'file' ||
+    e.matches(':user-valid, :user-invalid') ||
+    e === document.activeElement ||
+    ((!e.willValidate || e.type === 'range' || e.type === 'color' || e.type === 'number') && e.checkVisibility());
+  // A page you never clicked or typed in holds nothing of yours.
+  const dirty = navigator.userActivation.hasBeenActive && [...document.querySelectorAll('input, textarea, select')].some((e) => {
+    if (e.disabled || e.type === 'hidden' || e.type === 'submit' || e.type === 'button' || e.type === 'password') return false;
+    return yours(e) && changed(e);
   });
   return { origin: location.origin, items, form: dirty, onbeforeunload: typeof window.onbeforeunload === 'function' };
 })()`;

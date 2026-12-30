@@ -301,7 +301,7 @@ Examples:
 **Never put to sleep, whatever the policy.** A tab is protected while it is:
 - playing audio or running an active media session, plus a grace period after pause (default 30 min), so pausing music for a call doesn't kill it
 - using the camera, microphone or screen share
-- holding unsaved form input, or has registered a leave-page warning
+- holding form input you entered and haven't saved (not what the page filled in itself), or has registered a leave-page warning
 - uploading or downloading
 - warped to or controlled by the agent
 - docked and visible in the companion panel
