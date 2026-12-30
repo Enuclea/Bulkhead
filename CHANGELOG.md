@@ -2,6 +2,11 @@
 
 All notable changes to Bulkhead are documented here.
 
+## [Unreleased]
+
+### Fixed
+- **Tabs Kept From Sleeping by Forms Nobody Filled In:** A hidden tab froze but never slept, and kept its memory, when its page had a drop-down with no default marked, a slider, a color picker, or fields filled in by the page's own script. Only input you entered now counts as unsaved.
+
 ## [0.4.2] - 2026-12-20 - Public Alpha
 
 ### Changed
