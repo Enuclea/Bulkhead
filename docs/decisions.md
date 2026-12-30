@@ -439,7 +439,7 @@ Recorded 2026-12-05. the maintainer read Phase 2 as it was built and settled the
 - **An MCP tool stops at the step it is on when its conversation ends,** and nothing it found is given back. This was tightened while D22 was built, and it holds for a token that is replaced or taken away and for the kill switch too. What a tool had already sent to the page can't be called back.
 
 **Limits.**
-- **Not seen on a real overlay network.** Telling ZeroTier and Tailscale apart is tested against made-up lists of interfaces, and against this Mac's own while it was on no overlay network. If an overlay network isn't recognised, its address shows beside *Private LAN* in the menu, and nothing listens there unless that is ticked.
+- **Not tried between two machines on an overlay network.** Telling ZeroTier and Tailscale apart is tested against made-up lists of interfaces, and was checked by hand on 2026-12-30 on a Mac that was on both. Pairing, lending and returning a page worked over its real Tailscale address, with the helper on the same Mac. If an overlay network isn't recognised, its address shows beside *Private LAN* in the menu, and nothing listens there unless that is ticked.
 - **A ZeroTier network that gives out addresses outside the private ranges** isn't offered.
 - **Nothing listens on IPv6.**
 
